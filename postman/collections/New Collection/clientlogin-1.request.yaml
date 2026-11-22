@@ -1,0 +1,5 @@
+$kind: http-request
+name: clientlogin
+url: ""
+method: GET
+order: 20000

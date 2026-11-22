@@ -194,7 +194,7 @@ class UserListCreateView(APIView):
         if profile_name not in ["superadmin", "admin"]:
             return Response(
                 {
-                    "message": "You do not have permission to create users."
+                    "message": "Only superadmin and admin can create users."
                 },
                 status=status.HTTP_403_FORBIDDEN
             )
@@ -446,6 +446,8 @@ class LoginView(APIView):
 
 
 
+
+
 class ProjectTaskListCreateAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -462,7 +464,8 @@ class ProjectTaskListCreateAPIView(APIView):
             "updated_by",
             "updated_by__profiles"
         ).all()
-        # Get logged-in user's profile
+
+        # GET LOGGED-IN USER PROFILE
         profile = getattr(request.user, "profiles", None)
 
         if profile is None:
@@ -473,170 +476,238 @@ class ProjectTaskListCreateAPIView(APIView):
 
         user_role = profile.name.strip().lower()
 
-        # Client can see tasks only from their assigned projects
-        if user_role == "client":
-            tasks = tasks.filter(
-        project__client__email__iexact=request.user.email
-    )
+        # PROFILES THAT CAN VIEW ALL TASKS
+        view_all_profiles = [
+            "superadmin",
+            "admin",
+            "manager",
+            "teamleader",
+            "human resource"
+        ]
 
-   
+        # OTHER PROFILES CAN VIEW ONLY THEIR ASSIGNED TASKS
+        if user_role not in view_all_profiles:
+            tasks = tasks.filter(
+                assigned_to_id=request.user.id
+            )
+
+        # IS DELETED FILTER
         is_deleted = request.query_params.get("is_deleted")
 
         if is_deleted is not None:
             if is_deleted.lower() in ["true", "1"]:
                 tasks = tasks.filter(is_deleted=True)
+
             elif is_deleted.lower() in ["false", "0"]:
                 tasks = tasks.filter(is_deleted=False)
+
         else:
             tasks = tasks.filter(is_deleted=False)
 
-    
+        # TASK ID FILTER
         task_id = request.query_params.get("id")
+
         if task_id:
             tasks = tasks.filter(id=task_id)
 
-       
+        # TITLE FILTER
         title = request.query_params.get("title")
+
         if title:
             tasks = tasks.filter(title__icontains=title)
 
-    
+        # PROJECT ID FILTER
         project_id = request.query_params.get("project_id")
+
         if project_id:
             tasks = tasks.filter(project_id=project_id)
 
-        
+        # PROJECT TITLE FILTER
         project_title = request.query_params.get("project_title")
+
         if project_title:
-            tasks = tasks.filter(project__title__icontains=project_title)
+            tasks = tasks.filter(
+                project__title__icontains=project_title
+            )
 
-       
+        # ASSIGNED TO FILTER
         assigned_to = request.query_params.get("assigned_to")
-        if assigned_to:
-            tasks = tasks.filter(assigned_to_id=assigned_to)
 
-        
-        assigned_to_first_name = request.query_params.get("assigned_to_first_name")
+        if assigned_to:
+            tasks = tasks.filter(
+                assigned_to_id=assigned_to
+            )
+
+        assigned_to_first_name = request.query_params.get(
+            "assigned_to_first_name"
+        )
+
         if assigned_to_first_name:
             tasks = tasks.filter(
                 assigned_to__first_name__icontains=assigned_to_first_name
             )
 
-        
-        assigned_to_last_name = request.query_params.get("assigned_to_last_name")
+        assigned_to_last_name = request.query_params.get(
+            "assigned_to_last_name"
+        )
+
         if assigned_to_last_name:
             tasks = tasks.filter(
                 assigned_to__last_name__icontains=assigned_to_last_name
             )
 
-      
-        assigned_to_email = request.query_params.get("assigned_to_email")
+        assigned_to_email = request.query_params.get(
+            "assigned_to_email"
+        )
+
         if assigned_to_email:
             tasks = tasks.filter(
                 assigned_to__email__icontains=assigned_to_email
             )
 
-     
-        assigned_to_profile = request.query_params.get("assigned_to_profile")
+        assigned_to_profile = request.query_params.get(
+            "assigned_to_profile"
+        )
+
         if assigned_to_profile:
             tasks = tasks.filter(
                 assigned_to__profiles__name__icontains=assigned_to_profile
             )
 
-       
+        # ASSIGNED BY FILTER
         assigned_by = request.query_params.get("assigned_by")
-        if assigned_by:
-            tasks = tasks.filter(assigned_by_id=assigned_by)
 
-        
-        assigned_by_first_name = request.query_params.get("assigned_by_first_name")
+        if assigned_by:
+            tasks = tasks.filter(
+                assigned_by_id=assigned_by
+            )
+
+        assigned_by_first_name = request.query_params.get(
+            "assigned_by_first_name"
+        )
+
         if assigned_by_first_name:
             tasks = tasks.filter(
                 assigned_by__first_name__icontains=assigned_by_first_name
             )
 
-   
-        assigned_by_last_name = request.query_params.get("assigned_by_last_name")
+        assigned_by_last_name = request.query_params.get(
+            "assigned_by_last_name"
+        )
+
         if assigned_by_last_name:
             tasks = tasks.filter(
                 assigned_by__last_name__icontains=assigned_by_last_name
             )
 
- 
-        assigned_by_email = request.query_params.get("assigned_by_email")
+        assigned_by_email = request.query_params.get(
+            "assigned_by_email"
+        )
+
         if assigned_by_email:
             tasks = tasks.filter(
                 assigned_by__email__icontains=assigned_by_email
             )
 
-    
+        # DATE FILTERS
         start_date = request.query_params.get("start_date")
+
         if start_date:
-            tasks = tasks.filter(start_date=start_date)
+            tasks = tasks.filter(
+                start_date=start_date
+            )
 
-   
         completion_date = request.query_params.get("completion_date")
+
         if completion_date:
-            tasks = tasks.filter(completion_date=completion_date)
+            tasks = tasks.filter(
+                completion_date=completion_date
+            )
 
-   
         deadline_date = request.query_params.get("deadline_date")
+
         if deadline_date:
-            tasks = tasks.filter(deadline_date=deadline_date)
+            tasks = tasks.filter(
+                deadline_date=deadline_date
+            )
 
-      
+        # STATUS FILTER
         status_filter = request.query_params.get("status")
+
         if status_filter:
-            tasks = tasks.filter(status__iexact=status_filter)
+            tasks = tasks.filter(
+                status__iexact=status_filter
+            )
 
-      
+        # CREATED BY FILTER
         created_by = request.query_params.get("created_by")
-        if created_by:
-            tasks = tasks.filter(created_by_id=created_by)
 
-   
-        created_by_first_name = request.query_params.get("created_by_first_name")
+        if created_by:
+            tasks = tasks.filter(
+                created_by_id=created_by
+            )
+
+        created_by_first_name = request.query_params.get(
+            "created_by_first_name"
+        )
+
         if created_by_first_name:
             tasks = tasks.filter(
                 created_by__first_name__icontains=created_by_first_name
             )
 
-     
-        created_by_email = request.query_params.get("created_by_email")
+        created_by_email = request.query_params.get(
+            "created_by_email"
+        )
+
         if created_by_email:
             tasks = tasks.filter(
                 created_by__email__icontains=created_by_email
             )
 
-
+        # UPDATED BY FILTER
         updated_by = request.query_params.get("updated_by")
-        if updated_by:
-            tasks = tasks.filter(updated_by_id=updated_by)
 
-  
-        updated_by_first_name = request.query_params.get("updated_by_first_name")
+        if updated_by:
+            tasks = tasks.filter(
+                updated_by_id=updated_by
+            )
+
+        updated_by_first_name = request.query_params.get(
+            "updated_by_first_name"
+        )
+
         if updated_by_first_name:
             tasks = tasks.filter(
                 updated_by__first_name__icontains=updated_by_first_name
             )
 
-   
-        updated_by_email = request.query_params.get("updated_by_email")
+        updated_by_email = request.query_params.get(
+            "updated_by_email"
+        )
+
         if updated_by_email:
             tasks = tasks.filter(
                 updated_by__email__icontains=updated_by_email
             )
 
-       
+        # CREATED AT FILTER
         created_at = request.query_params.get("created_at")
+
         if created_at:
-            tasks = tasks.filter(created_at__date=created_at)
+            tasks = tasks.filter(
+                created_at__date=created_at
+            )
 
+        # UPDATED AT FILTER
         updated_at = request.query_params.get("updated_at")
+
         if updated_at:
-            tasks = tasks.filter(updated_at__date=updated_at)
+            tasks = tasks.filter(
+                updated_at__date=updated_at
+            )
 
-
+        # SEARCH FILTER
         search = request.query_params.get("search")
 
         if search:
@@ -665,58 +736,156 @@ class ProjectTaskListCreateAPIView(APIView):
 
         tasks = tasks.order_by("id").distinct()
 
-        serializer = ProjectTaskSerializer(tasks, many=True)
+        serializer = ProjectTaskSerializer(
+            tasks,
+            many=True,
+            context={"request": request}
+        )
 
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(
+    {
+        "count": tasks.count(),
+        "results": serializer.data
+    },
+    status=status.HTTP_200_OK
+)
 
     def post(self, request):
 
-        print("Logged-in User ID:", request.user.id)
-        print("Logged-in Username:", request.user.username)
-        print(
-            "Logged-in Profile:",
-            request.user.profiles.name if request.user.profiles else None
-        )
+        # PROFILES ALLOWED TO CREATE TASKS
+        allowed_profiles = [
+            "superadmin",
+            "admin",
+            "manager",
+            "teamleader",
+            "human resource"
+        ]
 
-        serializer = ProjectTaskSerializer(data=request.data)
+        profile = getattr(request.user, "profiles", None)
+
+        if profile is None:
+            return Response(
+                {"error": "User profile not found."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        user_role = profile.name.strip().lower()
+
+        # CHECK CREATE PERMISSION
+        if user_role not in allowed_profiles:
+            return Response(
+                {
+                    "message": "You do not have permission to create project tasks."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        serializer = ProjectTaskSerializer(
+            data=request.data,
+            context={"request": request}
+        )
 
         if serializer.is_valid():
 
-            # Get the selected project from the request
             project = serializer.validated_data["project"]
 
-            # Get the manager assigned to that project
-            assigned_by_user = project.manager
-
-            serializer.save(
+            task = serializer.save(
                 created_by=request.user,
                 updated_by=request.user,
                 assigned_by=project.manager
             )
 
             return Response(
-                serializer.data,
+                {
+                    "count": 1,
+                    "results": [
+                        ProjectTaskSerializer(
+                            task,
+                            context={"request": request}
+                        ).data
+                    ]
+                },
                 status=status.HTTP_201_CREATED
             )
 
         return Response(
             serializer.errors,
             status=status.HTTP_400_BAD_REQUEST
-        )
+)
+
 
 class ProjectTaskDetailAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get_object(self, pk):
-        return ProjectTask.objects.filter(pk=pk).first()
+    def get_object(self, pk, request):
 
-    def get(self, request, pk):
-        task = self.get_object(pk)
+        # Validate task ID
+        if str(pk).strip().lower() in ["null", "none", "0", ""]:
+            raise NotFound(
+                "Invalid task URL. Please provide a valid task ID."
+            )
+
+        if not str(pk).isdigit():
+            raise NotFound(
+                "Invalid task URL. Please provide a valid task ID."
+            )
+
+        # Check logged-in user's profile
+        profile = getattr(request.user, "profiles", None)
+
+        if profile is None:
+            raise PermissionDenied(
+                "User profile not found."
+            )
+
+        user_role = profile.name.strip().lower()
+
+        allowed_profiles = [
+            "superadmin",
+            "admin",
+            "manager",
+            "teamleader",
+          
+        ]
+
+        # Get task
+        tasks = ProjectTask.objects.select_related(
+            "project",
+            "assigned_to",
+            "assigned_by",
+            "created_by",
+            "updated_by"
+        )
+
+        # Other profiles can access only their assigned tasks
+        if user_role not in allowed_profiles:
+            tasks = tasks.filter(
+                assigned_to=request.user
+            )
+
+        task = tasks.filter(pk=pk).first()
 
         if task is None:
-            return Response({"error": "Task not found."}, status=404)
+            raise NotFound(
+                "Project task not found."
+            )
 
-        return Response(ProjectTaskSerializer(task).data, status=200)
+        return task
+
+    def get(self, request, pk):
+
+        task = self.get_object(pk, request)
+
+        serializer = ProjectTaskSerializer(
+            task,
+            context={"request": request}
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
+
 
     def put(self, request, pk):
         return self.update_task(request, pk, partial=False)
@@ -784,87 +953,52 @@ class ProjectTaskDetailAPIView(APIView):
 
 class ProjectTaskCommentListCreateAPIView(APIView):
     permission_classes = [IsAuthenticated]
-    
-    
+
+    # GET one comment: only its creator can access it
     def get_comment_object(self, pk, request):
 
-            # Validate comment ID
-            if str(pk).strip().lower() in ["null", "none", "0", ""]:
-                raise NotFound(
-                    "Invalid URL. Please provide a valid comment ID."
-                )
+        if str(pk).strip().lower() in ["null", "none", "0", ""]:
+            raise NotFound(
+                "Invalid URL. Please provide a valid comment ID."
+            )
 
-            if not str(pk).isdigit():
-                raise NotFound(
-                    "Invalid URL. Please provide a valid comment ID."
-                )
+        if not str(pk).isdigit():
+            raise NotFound(
+                "Invalid URL. Please provide a valid comment ID."
+            )
 
-            # Get comment
-            comment = ProjectTaskcomment.objects.select_related(
-                "project_task", "project", "commented_by"
-            ).filter(id=pk).first()
+        comment = ProjectTaskcomment.objects.select_related(
+            "project_task", "project", "commented_by"
+        ).filter(
+            id=pk,
+            commented_by=request.user
+        ).first()
 
-            if comment is None:
-                raise NotFound(
-                    "Project task comment not found."
-                )
+        if comment is None:
+            raise NotFound("Project task comment not found.")
 
-            # Check logged-in user's profile
-            profile = getattr(request.user, "profiles", None)
+        return comment
 
-            if profile is None:
-                raise PermissionDenied(
-                    "User profile not found."
-                )
-
-            user_role = profile.name.strip().lower()
-
-            # Check client ownership
-            if user_role == "client":
-                if not comment.project.client or (
-                    comment.project.client.email.lower() != request.user.email.lower()
-                ):
-                    raise PermissionDenied(
-                        "You can only access your own data."
-                    )
-
-            return comment
-
-    # GET all comments
+    # GET comments
     def get(self, request, pk=None):
 
-        # If comment ID is provided, get single comment
+        # Get single comment
         if pk is not None:
             comment = self.get_comment_object(pk, request)
 
-            serializer = ProjectTaskCommentSerializer(comment)
-
-            return Response(
-                serializer.data,
-                status=200
+            serializer = ProjectTaskCommentSerializer(
+                comment,
+                context={"request": request}
             )
 
-        # Get all comments
+            return Response(serializer.data, status=200)
+
+        # Get only logged-in user's comments
         comments = ProjectTaskcomment.objects.select_related(
             "project_task", "project", "commented_by"
-        ).all()
-
-        # Get logged-in user's profile
-        profile = getattr(request.user, "profiles", None)
-
-        if profile is None:
-            return Response(
-                {"error": "User profile not found."},
-                status=403
-            )
-
-        user_role = profile.name.strip().lower()
-
-        # Client can see only their project's comments
-        if user_role == "client":
-            comments = comments.filter(
-                project__client__email__iexact=request.user.email
-            )
+        ).filter(
+            commented_by=request.user
+        )
 
         # Query parameters
         task_id = request.query_params.get("task_id")
@@ -892,112 +1026,123 @@ class ProjectTaskCommentListCreateAPIView(APIView):
 
         serializer = ProjectTaskCommentSerializer(
             comments,
-            many=True
+            many=True,
+            context={"request": request}
         )
 
-        return Response(serializer.data, status=200)
+        return Response(
+            {
+                "count": comments.count(),
+                "results": serializer.data
+            },
+            status=200
+        )
 
     # POST new comment
-    def post(self, request):
+    
+def post(self, request):
 
-        serializer = ProjectTaskCommentSerializer(data=request.data)
+    # Check logged-in user's profile
+    profile = getattr(request.user, "profiles", None)
 
-        if serializer.is_valid():
+    if profile is None:
+        return Response(
+            {"error": "User profile not found."},
+            status=status.HTTP_403_FORBIDDEN
+        )
 
-            project_task_id = request.data.get("project_task_id")
+    user_role = profile.name.strip().lower()
 
-            if not project_task_id or str(project_task_id).lower() in [
-                "null", "none", "0"
-            ]:
-                return Response(
-                    {
-                        "message": "Invalid project task ID. Please provide a valid ID."
-                    },
-                    status=400
-                )
+    # Only Admin, Superadmin, Manager and Teamleader can create comments
+    allowed_profiles = [
+        "superadmin",
+        "admin",
+        "manager",
+        "teamleader"
+    ]
 
-            project_task = get_object_or_404(
-                ProjectTask,
-                id=project_task_id
-            )
+    if user_role not in allowed_profiles:
+        return Response(
+            {
+                "message": "You do not have permission to create comments."
+            },
+            status=status.HTTP_403_FORBIDDEN
+        )
 
-            # Client can comment only on their own project's tasks
-            profile = getattr(request.user, "profiles", None)
+    project_task_id = request.data.get("project_task_id")
 
-            if profile is None:
-                return Response(
-                    {"error": "User profile not found."},
-                    status=403
-                )
+    if not project_task_id or str(project_task_id).strip().lower() in [
+        "null", "none", "0", ""
+    ]:
+        return Response(
+            {
+                "message": "Invalid project task ID. Please provide a valid ID."
+            },
+            status=status.HTTP_400_BAD_REQUEST
+        )
 
-            user_role = profile.name.strip().lower()
+    project_task = get_object_or_404(
+        ProjectTask,
+        id=project_task_id
+    )
 
-            if user_role == "client":
-                if project_task.project.client.email.lower() != request.user.email.lower():
-                    return Response(
-                        {"message": "You can only access your own data."},
-                        status=403
-                    )
+    serializer = ProjectTaskCommentSerializer(
+        data=request.data,
+        context={"request": request}
+    )
 
-            comment = serializer.save(
-                commented_by=request.user,
-                project_task=project_task,
-                project=project_task.project
-            )
+    if serializer.is_valid():
 
-            return Response(
-                {
-                    "message": "Comment added successfully.",
-                    "comment": ProjectTaskCommentSerializer(comment).data
-                },
-                status=201
-            )
+        comment = serializer.save(
+            commented_by=request.user,
+            project_task=project_task,
+            project=project_task.project
+        )
 
-        return Response(serializer.errors, status=400)
+        return Response(
+            {
+                "message": "Comment added successfully.",
+                "comment": ProjectTaskCommentSerializer(
+                    comment,
+                    context={"request": request}
+                ).data
+            },
+            status=status.HTTP_201_CREATED
+        )
 
+    return Response(
+        serializer.errors,
+        status=status.HTTP_400_BAD_REQUEST
+    )
 
-
-    def post(self, request):
-        serializer = ProjectTaskCommentSerializer(data=request.data)
-
-        if serializer.is_valid():
-            project_task_id = request.data.get("project_task_id")
-
-            project_task = get_object_or_404(
-                ProjectTask,
-                id=project_task_id
-            )
-
-            comment = serializer.save(
-                commented_by=request.user,
-                project_task=project_task,
-                project=project_task.project
-            )
-
-            return Response(
-                {
-                    "message": "Comment added successfully.",
-                    "comment": ProjectTaskCommentSerializer(comment).data
-                },
-                status=201
-            )
-
-        return Response(serializer.errors, status=400)
 
 
 class ProjectTaskCommentDetailAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get_object(self, pk):
-        return ProjectTaskcomment.objects.filter(pk=pk).first()
+    # Only the comment creator can get, update or delete it
+    def get_object(self, pk, request):
 
-    def get(self, request, pk):
-        comment = self.get_object(pk)
+        comment = ProjectTaskcomment.objects.filter(
+            pk=pk,
+            commented_by=request.user
+        ).first()
 
         if comment is None:
-            return Response({"error": "Comment not found."}, status=404)
+            raise NotFound("Comment not found.")
 
-        return Response(ProjectTaskCommentSerializer(comment).data, status=200)
+        return comment
+
+    def get(self, request, pk):
+
+        comment = self.get_object(pk, request)
+
+        serializer = ProjectTaskCommentSerializer(
+            comment,
+            context={"request": request}
+        )
+
+        return Response(serializer.data, status=200)
 
     def put(self, request, pk):
         return self.update_comment(request, pk, partial=False)
@@ -1006,19 +1151,19 @@ class ProjectTaskCommentDetailAPIView(APIView):
         return self.update_comment(request, pk, partial=True)
 
     def update_comment(self, request, pk, partial):
-        comment = self.get_object(pk)
 
-        if comment is None:
-            return Response({"error": "Comment not found."}, status=404)
+        comment = self.get_object(pk, request)
 
         serializer = ProjectTaskCommentSerializer(
             comment,
             data=request.data,
-            partial=partial
+            partial=partial,
+            context={"request": request}
         )
 
         if serializer.is_valid():
             serializer.save()
+
             return Response(
                 {
                     "message": "Comment updated successfully.",
@@ -1030,12 +1175,11 @@ class ProjectTaskCommentDetailAPIView(APIView):
         return Response(serializer.errors, status=400)
 
     def delete(self, request, pk):
-        comment = self.get_object(pk)
 
-        if comment is None:
-            return Response({"error": "Comment not found."}, status=404)
+        comment = self.get_object(pk, request)
 
         comment.delete()
+
         return Response(
             {"message": "Comment deleted successfully."},
             status=200
@@ -1568,18 +1712,15 @@ class ProjectListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         user = self.request.user
 
-        # 1. Authentication check
         if not user.is_authenticated:
             return Project.objects.none()
 
-      
         profile = getattr(user, "profiles", None)
 
         if profile is None:
             return Project.objects.none()
 
         user_role = profile.name.strip().lower()
-
 
         is_deleted = self.request.query_params.get(
             "is_deleted", "false"
@@ -1592,7 +1733,6 @@ class ProjectListCreateView(generics.ListCreateAPIView):
         else:
             return Project.objects.none()
 
-      
         if user_role in ["superadmin", "admin"]:
             pass
 
@@ -1607,7 +1747,6 @@ class ProjectListCreateView(generics.ListCreateAPIView):
         else:
             return Project.objects.none()
 
-      
         search = self.request.query_params.get("search", "").strip()
 
         if search:
@@ -1623,24 +1762,26 @@ class ProjectListCreateView(generics.ListCreateAPIView):
                 Q(type__icontains=search)
             )
 
-       
-        manager_id = self.request.query_params.get("manager_id", "").strip()
+        manager_id = self.request.query_params.get(
+            "manager_id", ""
+        ).strip()
+
         if manager_id:
             projects = projects.filter(manager_id=manager_id)
 
-      
         manager_first_name = self.request.query_params.get(
             "manager_first_name", ""
         ).strip()
+
         if manager_first_name:
             projects = projects.filter(
                 manager__first_name__icontains=manager_first_name
             )
 
-     
         manager_last_name = self.request.query_params.get(
             "manager_last_name", ""
         ).strip()
+
         if manager_last_name:
             projects = projects.filter(
                 manager__last_name__icontains=manager_last_name
@@ -1649,54 +1790,64 @@ class ProjectListCreateView(generics.ListCreateAPIView):
         manager_email = self.request.query_params.get(
             "manager_email", ""
         ).strip()
+
         if manager_email:
             projects = projects.filter(
                 manager__email__iexact=manager_email
             )
 
-  
-        client_id = self.request.query_params.get("client_id", "").strip()
+        client_id = self.request.query_params.get(
+            "client_id", ""
+        ).strip()
+
         if client_id:
             projects = projects.filter(client_id=client_id)
 
         client_first_name = self.request.query_params.get(
             "client_first_name", ""
         ).strip()
+
         if client_first_name:
             projects = projects.filter(
                 client__fname__icontains=client_first_name
             )
 
-      
         client_last_name = self.request.query_params.get(
             "client_last_name", ""
         ).strip()
+
         if client_last_name:
             projects = projects.filter(
                 client__lname__icontains=client_last_name
             )
 
-       
         client_email = self.request.query_params.get(
             "client_email", ""
         ).strip()
+
         if client_email:
             projects = projects.filter(
                 client__email__icontains=client_email
             )
 
-       
-        project_status = self.request.query_params.get("status", "").strip()
+        project_status = self.request.query_params.get(
+            "status", ""
+        ).strip()
+
         if project_status:
             projects = projects.filter(status__iexact=project_status)
 
-       
-        project_type = self.request.query_params.get("type", "").strip()
+        project_type = self.request.query_params.get(
+            "type", ""
+        ).strip()
+
         if project_type:
             projects = projects.filter(type__iexact=project_type)
 
-      
-        manager_role = self.request.query_params.get("role", "").strip()
+        manager_role = self.request.query_params.get(
+            "role", ""
+        ).strip()
+
         if manager_role:
             projects = projects.filter(
                 manager__profiles__name__iexact=manager_role
@@ -1704,13 +1855,22 @@ class ProjectListCreateView(generics.ListCreateAPIView):
 
         return projects.order_by("created_at").distinct()
 
-    def perform_create(self, serializer):
-
-        project = serializer.save()
-
-        self.notification_results = send_project_notifications(project)
-
+    # ONLY ADMIN AND SUPERADMIN CAN CREATE PROJECTS
     def create(self, request, *args, **kwargs):
+
+        profile = getattr(request.user, "profiles", None)
+
+        if profile is None or profile.name.strip().lower() not in [
+            "admin",
+            "superadmin"
+        ]:
+            return Response(
+                {
+                    "message": "You do not have permission to create projects."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         response = super().create(request, *args, **kwargs)
 
         if response.status_code == 201:
@@ -1721,6 +1881,12 @@ class ProjectListCreateView(generics.ListCreateAPIView):
             )
 
         return response
+
+    def perform_create(self, serializer):
+
+        project = serializer.save()
+
+        self.notification_results = send_project_notifications(project)
     
 
 class ProjectRestoreView(APIView):

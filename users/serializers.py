@@ -131,6 +131,8 @@ class OldClientSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         
+
+
 class ClientSerializer(serializers.ModelSerializer):
 
     fname = serializers.CharField(source="first_name")
@@ -177,7 +179,9 @@ class ClientSerializer(serializers.ModelSerializer):
         ]
 
     def validate(self, attrs):
+
         for field in ["first_name", "last_name", "email"]:
+
             if self.instance is not None and field not in attrs:
                 continue
 
@@ -200,10 +204,19 @@ class ClientSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
 
-        client_profile = Profile.objects.get(name="client")
+        # Get Client profile
+        client_profile = Profile.objects.filter(
+            name__iexact="client"
+        ).order_by("id").first()
+
+        if client_profile is None:
+            raise serializers.ValidationError({
+                "profile": "Client profile does not exist."
+            })
+
         validated_data["profiles"] = client_profile
 
-        # Generate a unique username automatically
+        # Generate unique username
         base_username = slugify(
             validated_data["email"].split("@")[0]
         ) or "client"
@@ -212,15 +225,27 @@ class ClientSerializer(serializers.ModelSerializer):
         count = 1
 
         while User.objects.filter(username=username).exists():
+
             suffix = f"_{count}"
-            username = base_username[:150 - len(suffix)] + suffix
+
+            username = (
+                base_username[:150 - len(suffix)] + suffix
+            )
+
             count += 1
 
         validated_data["username"] = username
 
-        # Create account without an active password
-        user = User.objects.create(**validated_data)
-        user.set_unusable_password()
+        # Generate default password
+        email_prefix = validated_data["email"].split("@")[0]
+        default_password = email_prefix + "@123"
+
+        # Create User account
+        user = User(**validated_data)
+
+        # Store password securely
+        user.set_password(default_password)
+
         user.save()
 
         return user
@@ -540,7 +565,7 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
 
     project = NestedProjectField(
         queryset=Project.objects.all(),
-        required=False
+        required=True
     )
 
     assigned_to = NestedUserField(
@@ -565,19 +590,11 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
         
         if self.instance:
             self.fields["title"].required = False
-
     def validate_assigned_to(self, value):
 
         if value.profiles is None:
             raise serializers.ValidationError(
                 "This user does not have an assigned profile."
-            )
-
-        allowed_profiles = ["developer", "teamleader"]
-
-        if value.profiles.name.strip().lower() not in allowed_profiles:
-            raise serializers.ValidationError(
-                "Tasks can only be assigned to Developers or Team Leaders."
             )
 
         return value

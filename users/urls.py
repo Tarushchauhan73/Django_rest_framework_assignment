@@ -1,11 +1,24 @@
 
-from django.urls import path
+from django.urls import path, re_path
+from django.http import JsonResponse
+
 from . import views
 from .views import ProfileListView, ProjectTaskCommentListCreateAPIView
 
+
+# Custom response for incorrect API URLs
+def api_not_found(request):
+    return JsonResponse(
+        {
+            "message": "Invalid API URL. Please check the endpoint and try again."
+        },
+        status=404
+    )
+
+
 urlpatterns = [
 
-    #  USER URLS
+    # USER URLS
 
     path(
         "users/",
@@ -13,21 +26,19 @@ urlpatterns = [
         name="user-list-create"
     ),
 
-    # User restore
     path(
         "users/restore/",
         views.UserRestoreView.as_view(),
         name="user-restore"
     ),
 
-    # User detail
     path(
         "users/<str:pk>/",
         views.UserDetailView.as_view(),
         name="user-detail"
     ),
 
-    # AUTHENTICATION URLS 
+    # AUTHENTICATION URLS
 
     path("login/", views.LoginView.as_view(), name="login"),
 
@@ -35,11 +46,19 @@ urlpatterns = [
 
     path("verify-otp/", views.VerifyOTPView.as_view(), name="verify-otp"),
 
-    path("forgot-password/", views.ForgotPasswordView.as_view(), name="forgot-password"),
+    path(
+        "forgot-password/",
+        views.ForgotPasswordView.as_view(),
+        name="forgot-password"
+    ),
 
-    path("reset-password/", views.ResetPasswordView.as_view(), name="reset-password"),
+    path(
+        "reset-password/",
+        views.ResetPasswordView.as_view(),
+        name="reset-password"
+    ),
 
-    #  CLIENT URLS 
+    # CLIENT URLS
 
     path(
         "clients/",
@@ -47,28 +66,25 @@ urlpatterns = [
         name="client-list-create"
     ),
 
-    # Client single restore
     path(
         "clients/restore/<int:pk>/",
         views.ClientRestoreView.as_view(),
         name="client-restore"
     ),
 
-    # Client bulk restore
     path(
         "clients/restore/",
         views.ClientRestoreView.as_view(),
         name="client-bulk-restore"
     ),
 
-    # Client detail
     path(
         "clients/<str:pk>/",
         views.ClientDetailAPIView.as_view(),
         name="client-detail"
     ),
 
-    # PROJECT URLS 
+    # PROJECT URLS
 
     path(
         "projects/",
@@ -76,28 +92,25 @@ urlpatterns = [
         name="project-list-create"
     ),
 
-    # Project single restore
     path(
         "projects/restore/<int:pk>/",
         views.ProjectRestoreView.as_view(),
         name="project-restore"
     ),
 
-    # Project bulk restore
     path(
         "projects/restore/",
         views.ProjectRestoreView.as_view(),
         name="project-bulk-restore"
     ),
 
-    # Project detail
     path(
         "projects/<str:pk>/",
         views.ProjectDetailView.as_view(),
         name="project-detail"
     ),
 
-    #  PROJECT ATTACHMENT URLS
+    # PROJECT ATTACHMENT URLS
 
     path(
         "projects/<int:project_id>/attachements/",
@@ -111,7 +124,7 @@ urlpatterns = [
         name="project-attachement-detail"
     ),
 
-    #  PROFILE URLS
+    # PROFILE URLS
 
     path(
         "profiles/",
@@ -125,7 +138,7 @@ urlpatterns = [
         name="profile-detail"
     ),
 
-    #  PROJECT TASK URLS 
+    # PROJECT TASK URLS
 
     path(
         "project-tasks/",
@@ -133,30 +146,23 @@ urlpatterns = [
         name="project-task-list-create"
     ),
 
-    # Project Task bulk restore
     path(
         "project-tasks/restore/",
         views.ProjectTaskRestoreView.as_view(),
         name="project-task-bulk-restore"
     ),
 
-    # Project Task detail
     path(
         "project-tasks/<str:pk>/",
         views.ProjectTaskDetailAPIView.as_view(),
         name="project-task-detail"
     ),
 
-    #  PROJECT TASK COMMENT URLS 
-    path(
-    "project-task-comments/",
-    ProjectTaskCommentListCreateAPIView.as_view(),
-    name="project-task-comment-list"
-),
+    # PROJECT TASK COMMENT URLS
 
     path(
-        "project-task-comments/<str:pk>/",
-        views.ProjectTaskCommentListCreateAPIView.as_view(),
+        "project-task-comments/",
+        ProjectTaskCommentListCreateAPIView.as_view(),
         name="project-task-comment-list-create"
     ),
 
@@ -164,6 +170,14 @@ urlpatterns = [
         "project-task-comments/<str:pk>/",
         views.ProjectTaskCommentDetailAPIView.as_view(),
         name="project-task-comment-detail"
+    ),
+
+    # INVALID API URL - KEEP THIS AT THE END
+
+    re_path(
+        r"^.*$",
+        api_not_found,
+        name="api-not-found"
     ),
 
 ]

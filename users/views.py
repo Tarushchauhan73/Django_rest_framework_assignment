@@ -523,10 +523,7 @@ class UserListCreateView(APIView):
 
 
 # USER DETAIL, UPDATE AND SOFT DELETE
-# GET    /api/users/<pk>/
-# PUT    /api/users/<pk>/
-# PATCH  /api/users/<pk>/
-# DELETE /api/users/<pk>/
+
 
 class UserDetailView(APIView):
     permission_classes = [IsAuthenticated]
@@ -580,7 +577,7 @@ class UserDetailView(APIView):
   
     def patch(self, request, pk):
 
-        # Get logged-in user's profile
+   
         profile = getattr(request.user, "profiles", None)
 
         if profile is None:
@@ -600,7 +597,7 @@ class UserDetailView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        # Get user to be deleted
+        
         user = self.get_object(pk)
 
         # Soft delete user
@@ -702,7 +699,7 @@ class UserRestoreView(APIView):
         )
 
   # LOGIN
-  # POST /api/login/
+  
 
 class LoginView(APIView):
     permission_classes = [AllowAny]
@@ -776,20 +773,38 @@ class ProjectTaskListCreateAPIView(APIView):
 
         user_role = profile.name.strip().lower()
 
-        # PROFILES THAT CAN VIEW ALL TASKS
-        view_all_profiles = [
-            "superadmin",
-            "admin",
-            "manager",
-            "teamleader",
-            "human resource"
-        ]
+        # ROLE-BASED TASK VISIBILITY
 
-        # OTHER PROFILES CAN VIEW ONLY THEIR ASSIGNED TASKS
-        if user_role not in view_all_profiles:
+        if user_role in ["superadmin", "admin", "human resource"]:
+            # These roles can see all tasks
+            pass
+
+        elif user_role == "manager":
+            
+            tasks = tasks.filter(
+                project__manager=request.user
+            )
+
+        elif user_role == "teamleader":
+            tasks = tasks.filter(
+                Q(created_by=request.user) |
+                Q(assigned_to=request.user)
+            )
+
+        elif user_role == "developer":
+           
             tasks = tasks.filter(
                 assigned_to=request.user
             )
+
+        elif user_role == "client":
+            
+            tasks = tasks.filter(
+                project__client__email__iexact=request.user.email
+            )
+
+        else:
+            tasks = tasks.none()
 
         # IS DELETED FILTER
         is_deleted = request.query_params.get("is_deleted")
@@ -965,7 +980,7 @@ class ProjectTaskListCreateAPIView(APIView):
                 created_by__email__icontains=created_by_email
             )
 
-        # UPDATED BY FILTER
+     
         updated_by = request.query_params.get("updated_by")
 
         if updated_by:
@@ -991,7 +1006,7 @@ class ProjectTaskListCreateAPIView(APIView):
                 updated_by__email__icontains=updated_by_email
             )
 
-        # CREATED AT FILTER
+
         created_at = request.query_params.get("created_at")
 
         if created_at:
@@ -999,7 +1014,7 @@ class ProjectTaskListCreateAPIView(APIView):
                 created_at__date=created_at
             )
 
-        # UPDATED AT FILTER
+    
         updated_at = request.query_params.get("updated_at")
 
         if updated_at:
@@ -1089,6 +1104,27 @@ class ProjectTaskListCreateAPIView(APIView):
 
             project = serializer.validated_data["project"]
 
+            # CHECK PROJECT ASSIGNMENT FOR TEAM LEADER
+            if user_role == "teamleader":
+
+                assigned_project = ProjectMapping.objects.filter(
+                    project=project,
+                    assign_to=request.user
+                ).exists()
+
+                if not assigned_project:
+                    return Response(
+                        {
+                            "message": (
+                                "You cannot create tasks for this project "
+                                "because it has not been assigned to you. "
+                                
+                            )
+                        },
+                        status=status.HTTP_403_FORBIDDEN
+                    )
+
+            # CREATE TASK
             task = serializer.save(
                 created_by=request.user,
                 updated_by=None,
@@ -2179,7 +2215,10 @@ class ProjectListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
 
-        project = serializer.save()
+        project = serializer.save(
+            created_by=self.request.user,
+            updated_by=None
+        )
 
         self.notification_results = send_project_notifications(project)
 
@@ -2453,6 +2492,7 @@ class ProfileDetailView(APIView):
  # PROJECT DETAIL, UPDATE, SOFT DELETE
 
 
+
 class ProjectDetailView(APIView):
     serializer_class = ProjectSerializer
     permission_classes = [IsAuthenticated]
@@ -2477,8 +2517,16 @@ class ProjectDetailView(APIView):
 
     def get(self, request, pk):
         project = self.get_object(pk)
-        serializer = self.serializer_class(project)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+
+        serializer = self.serializer_class(
+            project,
+            context={"request": request}
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
 
     def put(self, request, pk):
         project = self.get_object(pk)
@@ -2486,11 +2534,12 @@ class ProjectDetailView(APIView):
         serializer = self.serializer_class(
             project,
             data=request.data,
-            partial=True
+            partial=True,
+            context={"request": request}
         )
 
         serializer.is_valid(raise_exception=True)
-        serializer.save(updated_by=request.user)
+        serializer.save()
 
         return Response(
             serializer.data,
@@ -2499,7 +2548,7 @@ class ProjectDetailView(APIView):
 
     def patch(self, request, pk):
 
-        # Delete project
+        # Soft delete project
         if request.data.get("action") == "delete":
 
             check_delete_permission(request)
@@ -2510,7 +2559,11 @@ class ProjectDetailView(APIView):
             project.updated_by = request.user
 
             project.save(
-                update_fields=["is_deleted", "updated_by", "updated_at"]
+                update_fields=[
+                    "is_deleted",
+                    "updated_by",
+                    "updated_at"
+                ]
             )
 
             return Response(
@@ -2524,103 +2577,124 @@ class ProjectDetailView(APIView):
         serializer = self.serializer_class(
             project,
             data=request.data,
-            partial=True
+            partial=True,
+            context={"request": request}
         )
 
         serializer.is_valid(raise_exception=True)
-        serializer.save(updated_by=request.user)
+        serializer.save()
 
-        return Response(serializer.data, status=status.HTTP_200_OK)
-    
-    def delete(self, request, pk):
-     project = Project.objects.filter(pk=pk).first()
-
-     if not project:
         return Response(
-            {"error": "Project not found."},
-            status=status.HTTP_404_NOT_FOUND
+            serializer.data,
+            status=status.HTTP_200_OK
         )
 
-     attachment_ids = request.data.get("attachment_ids")
-     delete_all = request.data.get("delete_all_attachments", False)
+    def delete(self, request, pk):
 
+        project = Project.objects.filter(pk=pk).first()
 
-    # Convert form-data string into a Boolean
-     if isinstance(delete_all, str):
-        delete_all = delete_all.lower() in ["true", "1", "yes"]
-
-   
-     if delete_all:
-        attachments = project.attachments.all()
-
-     elif attachment_ids is not None:
-
-      
-        if isinstance(attachment_ids, str):
-            try:
-                attachment_ids = json.loads(attachment_ids)
-            except json.JSONDecodeError:
-                return Response(
-                    {"error": "Invalid attachment IDs format."},
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-        if not isinstance(attachment_ids, list) or not attachment_ids:
+        if not project:
             return Response(
-                {"error": "Provide a non-empty list of attachment IDs."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        try:
-            attachment_ids = list(set(int(i) for i in attachment_ids))
-        except (ValueError, TypeError):
-            return Response(
-                {"error": "All attachment IDs must be integers."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        attachments = project.attachments.filter(
-            id__in=attachment_ids
-        )
-
-        if attachments.count() != len(attachment_ids):
-            return Response(
-                {
-                    "error": "One or more attachments were not found in this project."
-                },
+                {"error": "Project not found."},
                 status=status.HTTP_404_NOT_FOUND
             )
 
-     else:
-        # Soft-delete the entire project
-        project.is_deleted = True
-        project.deleted_at = timezone.now()
-        project.deleted_by = request.user
-        project.save()
+        attachment_ids = request.data.get("attachment_ids")
+        delete_all = request.data.get(
+            "delete_all_attachments", False
+        )
+
+        # Convert form-data string into Boolean
+        if isinstance(delete_all, str):
+            delete_all = delete_all.lower() in [
+                "true", "1", "yes"
+            ]
+
+        if delete_all:
+            attachments = project.attachments.all()
+
+        elif attachment_ids is not None:
+
+            if isinstance(attachment_ids, str):
+                try:
+                    attachment_ids = json.loads(attachment_ids)
+                except json.JSONDecodeError:
+                    return Response(
+                        {"error": "Invalid attachment IDs format."},
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
+            if not isinstance(attachment_ids, list) or not attachment_ids:
+                return Response(
+                    {
+                        "error": "Provide a non-empty list of attachment IDs."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            try:
+                attachment_ids = list(
+                    set(int(i) for i in attachment_ids)
+                )
+            except (ValueError, TypeError):
+                return Response(
+                    {
+                        "error": "All attachment IDs must be integers."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            attachments = project.attachments.filter(
+                id__in=attachment_ids
+            )
+
+            if attachments.count() != len(attachment_ids):
+                return Response(
+                    {
+                        "error": "One or more attachments were not found in this project."
+                    },
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+        else:
+            # Soft-delete the entire project
+            check_delete_permission(request)
+
+            project.is_deleted = True
+            project.updated_by = request.user
+
+            project.save(
+                update_fields=[
+                    "is_deleted",
+                    "updated_by",
+                    "updated_at"
+                ]
+            )
+
+            return Response(
+                {
+                    "message": f"Project {project.id} soft deleted successfully."
+                },
+                status=status.HTTP_200_OK
+            )
+
+        # Permanently delete selected attachments
+        deleted_count = attachments.count()
+
+        for attachment in attachments:
+            if attachment.file:
+                attachment.file.delete(save=False)
+
+        attachments.delete()
 
         return Response(
             {
-                "message": f"Project {project.id} soft deleted successfully."
+                "message": "Attachments deleted successfully.",
+                "deleted_count": deleted_count
             },
             status=status.HTTP_200_OK
         )
 
-    # Delete physical files and database records
-     deleted_count = attachments.count()
-
-     for attachment in attachments:
-        if attachment.file:
-            attachment.file.delete(save=False)
-
-     attachments.delete()
-
-     return Response(
-        {
-            "message": "Attachments deleted successfully.",
-            "deleted_count": deleted_count
-        },
-        status=status.HTTP_200_OK
-    )
 class ProjectAttachementDetailView(APIView):
      permission_classes = [IsAuthenticated]
 

@@ -261,7 +261,7 @@ class Project(BaseModel):
 
     type = models.CharField(
         max_length=100,
-        default="Other",
+        default="Null",
     )
 
     date_of_completion = models.DateField(null=True, blank=True)
@@ -285,18 +285,26 @@ class Project(BaseModel):
         related_name="managed_projects",
     )
 
-    is_deleted = models.BooleanField(default=False)
-    deleted_at = models.DateTimeField(null=True, blank=True)
-    deleted_by = models.ForeignKey(
-        User,
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="deleted_projects"
+        related_name="created_projects"
     )
 
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_projects"
+    )
+
+    is_deleted = models.BooleanField(default=False)
+
     def __str__(self):
-            return self.title
+        return self.title
 class ProjectAttachement(models.Model):
     project = models.ForeignKey(
         Project,

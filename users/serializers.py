@@ -678,7 +678,27 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
 
         return task_status.name
 
-    
+    def validate_project(self, value):
+        request = self.context.get("request")
+
+        if request:
+            profile = getattr(request.user, "profiles", None)
+
+            if profile and profile.name.strip().lower() == "teamleader":
+
+                assigned_project = ProjectMapping.objects.filter(
+                    project=value,
+                    assign_to=request.user
+                ).exists()
+
+                if not assigned_project:
+                    raise serializers.ValidationError(
+                        "You cannot create tasks for this project because "
+                        "it has not been assigned to you."
+                    )
+
+        return value
+        
     def validate(self, attrs):
 
         start_date = attrs.get(
@@ -996,10 +1016,9 @@ class ProjectSerializer(serializers.ModelSerializer):
         queryset=User.objects.all(),
         required=True,
         allow_null=False
-)
-    
+    )
 
-    created_by = UserDetailSerializer(read_only=True)
+    created_by = AssignedUserDetailsSerializer(read_only=True)
     updated_by = UserDetailSerializer(read_only=True)
 
     attachments = serializers.ListField(
@@ -1013,7 +1032,6 @@ class ProjectSerializer(serializers.ModelSerializer):
         fields = "__all__"
 
     def validate_title(self, value):
-
         value = value.strip()
 
         existing_project = Project.objects.filter(
@@ -1031,8 +1049,7 @@ class ProjectSerializer(serializers.ModelSerializer):
             )
 
         return value
-    
-    
+
     def validate_type(self, value):
         from .models import ProjectType
 
@@ -1061,7 +1078,6 @@ class ProjectSerializer(serializers.ModelSerializer):
         )
 
         return project_type.name
-
 
     def validate_status(self, value):
         from .models import ProjectStatus
@@ -1093,19 +1109,27 @@ class ProjectSerializer(serializers.ModelSerializer):
         return project_status.name
 
     def create(self, validated_data):
-        # Get uploaded files from validated data
+        # Get uploaded files
         attachments = validated_data.pop("attachments", [])
 
         # Get request from serializer context
         request = self.context.get("request")
 
-       
         if request:
-            attachments = request.FILES.getlist("attachments") or attachments
+            attachments = (
+                request.FILES.getlist("attachments") or attachments
+            )
 
-      
+            # Automatically set created_by
+            validated_data["created_by"] = request.user
+
+            # Keep updated_by empty during creation
+            validated_data["updated_by"] = None
+
+        # Create project
         project = Project.objects.create(**validated_data)
 
+        # Save attachments
         for uploaded_file in attachments:
             ProjectAttachement.objects.create(
                 project=project,
@@ -1115,60 +1139,55 @@ class ProjectSerializer(serializers.ModelSerializer):
 
         return project
 
-    def to_representation(self, instance):
-        data = super().to_representation(instance)
-
-        data["attachments"] = ProjectAttachementSerializer(
-            instance.attachments.all(),
-            many=True,
-           context=self.context,
-        ).data
-
-        return data
-
     def update(self, instance, validated_data):
-     request = self.context.get("request")
+        request = self.context.get("request")
 
-     
-     attachment_id = request.data.get("attachments_id") if request else None
-
-     # Get newly uploaded files
-     files = validated_data.pop("attachments", [])
-
-     if request:
-        files = files or request.FILES.getlist("attachments")
-
-    
-     if attachment_id:
-        try:
-            attachment = instance.attachments.get(id=attachment_id)
-        except ProjectAttachement.DoesNotExist:
-            raise serializers.ValidationError({
-                "attachments_id": "Attachment not found in this project."
-            })
-
-        attachment.file.delete(save=False)
-        attachment.delete()
-
-  
-     for field, value in validated_data.items():
-        setattr(instance, field, value)
-
-     instance.save()
-
-  
-     for uploaded_file in files:
-        ProjectAttachement.objects.create(
-            project=instance,
-            file=uploaded_file,
-            uploaded_by=request.user if request else None,
+        # Get attachment ID to delete
+        attachment_id = (
+            request.data.get("attachments_id") if request else None
         )
 
-     return instance
+        # Get newly uploaded files
+        files = validated_data.pop("attachments", [])
 
+        if request:
+            files = files or request.FILES.getlist("attachments")
 
+        # Delete selected attachment
+        if attachment_id:
+            try:
+                attachment = instance.attachments.get(
+                    id=attachment_id
+                )
+            except ProjectAttachement.DoesNotExist:
+                raise serializers.ValidationError({
+                    "attachments_id":
+                    "Attachment not found in this project."
+                })
 
-    
+            attachment.file.delete(save=False)
+            attachment.delete()
+
+        # Update project fields
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+
+        # Automatically set updated_by
+        if request:
+            instance.updated_by = request.user
+
+        instance.save()
+
+        # Save newly uploaded attachments
+        for uploaded_file in files:
+            ProjectAttachement.objects.create(
+                project=instance,
+                file=uploaded_file,
+                uploaded_by=request.user if request else None,
+            )
+
+        return instance
+
     def to_representation(self, instance):
         data = super().to_representation(instance)
 
@@ -1179,7 +1198,7 @@ class ProjectSerializer(serializers.ModelSerializer):
         ).data
 
         return data
-    
+
     def validate_manager(self, value):
 
         if value.status != "Active":
@@ -1194,7 +1213,6 @@ class ProjectSerializer(serializers.ModelSerializer):
 
         allowed_profiles = [
             "manager",
-           
         ]
 
         if value.profiles.name.strip().lower() not in allowed_profiles:
@@ -1203,6 +1221,7 @@ class ProjectSerializer(serializers.ModelSerializer):
             )
 
         return value
+
 class ProjectDetailsSerializer(serializers.ModelSerializer):
     
 

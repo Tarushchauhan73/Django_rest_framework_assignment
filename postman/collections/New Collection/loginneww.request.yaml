@@ -1,4 +1,11 @@
 $kind: http-request
-url: ""
-method: GET
+url: http://127.0.0.1:8000/api/login/
+method: POST
+body:
+  type: json
+  content: |-
+    {
+        "email":"hxjk@gmail.com",
+        "password":"hxjk@123"
+    }
 order: 19000

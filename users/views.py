@@ -21,12 +21,12 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework.exceptions import NotFound
 from django.shortcuts import get_object_or_404
 from rest_framework import status
-
+from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Project, ProjectAttachement, ProjectTask, ProjectTaskcomment
-from .serializers import OldClientSerializer, ProjectAttachementSerializer, ProjectTaskCommentSerializer, ProjectTaskSerializer
+from .models import Project, ProjectAttachement, ProjectMapping, ProjectStatus, ProjectTask, ProjectTaskStatus, ProjectTaskcomment, ProjectType
+from .serializers import OldClientSerializer, ProjectAttachementSerializer, ProjectMappingSerializer, ProjectStatusSerializer, ProjectTaskCommentSerializer, ProjectTaskSerializer, ProjectTaskStatusSerializer, ProjectTypeSerializer
 from .models import Client, Project, Profile
 from .serializers import (
     UserSerializer,
@@ -70,6 +70,296 @@ def check_delete_permission(request):
             "Only superadmin and admin can delete data."
         )
 
+class ProjectTypeListCreateAPIView(APIView):
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        project_types = ProjectType.objects.filter(is_active=True)
+
+        serializer = ProjectTypeSerializer(
+            project_types,
+            many=True
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
+
+    def post(self, request):
+        serializer = ProjectTypeSerializer(data=request.data)
+
+        if serializer.is_valid():
+            serializer.save()
+
+            return Response(
+                serializer.data,
+                status=status.HTTP_201_CREATED
+            )
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+class ProjectTypeDetailAPIView(APIView):
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+
+        if not str(pk).isdigit():
+            return Response(
+                {"message": "Invalid project type ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        project_type = ProjectType.objects.filter(
+            id=pk,
+            is_active=True
+        ).first()
+
+        if not project_type:
+            return Response(
+                {"message": "No project type found with this ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        serializer = ProjectTypeSerializer(project_type)
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
+
+    def delete(self, request, pk):
+
+        if not str(pk).isdigit():
+            return Response(
+                {"message": "Invalid project type ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        project_type = ProjectType.objects.filter(
+            id=pk,
+            is_active=True
+        ).first()
+
+        if not project_type:
+            return Response(
+                {"message": "No project type found with this ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        if project_type.is_default:
+            return Response(
+                {"message": "Default project type cannot be deleted."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        project_type.is_active = False
+        project_type.save(update_fields=["is_active"])
+
+        return Response(
+            {"message": "Project type deleted successfully."},
+            status=status.HTTP_200_OK
+        )
+
+class ProjectStatusListCreateAPIView(APIView):
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        project_statuses = ProjectStatus.objects.filter(is_active=True)
+
+        serializer = ProjectStatusSerializer(
+            project_statuses,
+            many=True
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
+
+    def post(self, request):
+        serializer = ProjectStatusSerializer(data=request.data)
+
+        if serializer.is_valid():
+            serializer.save()
+
+            return Response(
+                serializer.data,
+                status=status.HTTP_201_CREATED
+            )
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+class ProjectStatusDetailAPIView(APIView):
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+
+        if not str(pk).isdigit():
+            return Response(
+                {"message": "Invalid project status ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        project_status = ProjectStatus.objects.filter(
+            id=pk,
+            is_active=True
+        ).first()
+
+        if not project_status:
+            return Response(
+                {"message": "No project status found with this ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        serializer = ProjectStatusSerializer(project_status)
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
+
+    def delete(self, request, pk):
+
+        if not str(pk).isdigit():
+            return Response(
+                {"message": "Invalid project status ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        project_status = ProjectStatus.objects.filter(
+            id=pk,
+            is_active=True
+        ).first()
+
+        if not project_status:
+            return Response(
+                {"message": "No project status found with this ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        if project_status.is_default:
+            return Response(
+                {"message": "Default project status cannot be deleted."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        project_status.is_active = False
+        project_status.save(update_fields=["is_active"])
+
+        return Response(
+            {"message": "Project status deleted successfully."},
+            status=status.HTTP_200_OK
+        )
+
+class ProjectTaskStatusListCreateAPIView(APIView):
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        project_task_statuses = ProjectTaskStatus.objects.filter(is_active=True)
+
+        serializer = ProjectTaskStatusSerializer(
+            project_task_statuses,
+            many=True
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
+
+    def post(self, request):
+        serializer = ProjectTaskStatusSerializer(data=request.data)
+
+        if serializer.is_valid():
+            serializer.save()
+
+            return Response(
+                serializer.data,
+                status=status.HTTP_201_CREATED
+            )
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+class ProjectTaskStatusDetailAPIView(APIView):
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+
+        if not str(pk).isdigit():
+            return Response(
+                {"message": "Invalid project task status ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        task_status = ProjectTaskStatus.objects.filter(
+            id=pk,
+            is_active=True
+        ).first()
+
+        if not task_status:
+            return Response(
+                {"message": "No project task status found with this ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        serializer = ProjectTaskStatusSerializer(task_status)
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
+
+    def delete(self, request, pk):
+
+        if not str(pk).isdigit():
+            return Response(
+                {"message": "Invalid project task status ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        task_status = ProjectTaskStatus.objects.filter(
+            id=pk,
+            is_active=True
+        ).first()
+
+        if not task_status:
+            return Response(
+                {"message": "No project task status found with this ID."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        if task_status.is_default:
+            return Response(
+                {"message": "Default project task status cannot be deleted."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        task_status.is_active = False
+        task_status.save(update_fields=["is_active"])
+
+        return Response(
+            {"message": "Project task status deleted successfully."},
+            status=status.HTTP_200_OK
+        )
 
 
 class UserListCreateView(APIView):
@@ -78,13 +368,20 @@ class UserListCreateView(APIView):
     def get(self, request):
 
         # Login-based data access
-        if (
-            request.user.profiles
-            and request.user.profiles.name.strip().lower() == "superadmin"
-        ):
+        profile = getattr(request.user, "profiles", None)
+
+        if profile and profile.name.strip().lower() == "superadmin":
             users = User.objects.all()
+
+        elif profile and profile.name.strip().lower() == "admin":
+            users = User.objects.filter(
+                Q(created_by=request.user) |
+                Q(id=request.user.id)
+            )
         else:
-            users = User.objects.filter(id=request.user.id)
+            users = User.objects.filter(
+                id=request.user.id
+            )
 
         is_client = request.query_params.get("is_client")
 
@@ -208,7 +505,7 @@ class UserListCreateView(APIView):
 
         user = serializer.save(
             created_by=request.user,
-            updated_by=request.user
+            updated_by=None
         )
 
         try:
@@ -335,7 +632,7 @@ class UserDetailView(APIView):
             partial=partial,
         )
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        serializer.save(updated_by=request.user)
 
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -448,21 +745,24 @@ class LoginView(APIView):
 
 
 
+
 class ProjectTaskListCreateAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
 
+        # GET TASKS
         tasks = ProjectTask.objects.select_related(
             "project",
-            "assigned_to",
-            "assigned_to__profiles",
             "assigned_by",
             "assigned_by__profiles",
             "created_by",
             "created_by__profiles",
             "updated_by",
             "updated_by__profiles"
+        ).prefetch_related(
+            "assigned_to",
+            "assigned_to__profiles"
         ).all()
 
         # GET LOGGED-IN USER PROFILE
@@ -488,7 +788,7 @@ class ProjectTaskListCreateAPIView(APIView):
         # OTHER PROFILES CAN VIEW ONLY THEIR ASSIGNED TASKS
         if user_role not in view_all_profiles:
             tasks = tasks.filter(
-                assigned_to_id=request.user.id
+                assigned_to=request.user
             )
 
         # IS DELETED FILTER
@@ -535,7 +835,7 @@ class ProjectTaskListCreateAPIView(APIView):
 
         if assigned_to:
             tasks = tasks.filter(
-                assigned_to_id=assigned_to
+                assigned_to__id=assigned_to
             )
 
         assigned_to_first_name = request.query_params.get(
@@ -743,12 +1043,12 @@ class ProjectTaskListCreateAPIView(APIView):
         )
 
         return Response(
-    {
-        "count": tasks.count(),
-        "results": serializer.data
-    },
-    status=status.HTTP_200_OK
-)
+            {
+                "count": tasks.count(),
+                "results": serializer.data
+            },
+            status=status.HTTP_200_OK
+        )
 
     def post(self, request):
 
@@ -791,7 +1091,7 @@ class ProjectTaskListCreateAPIView(APIView):
 
             task = serializer.save(
                 created_by=request.user,
-                updated_by=request.user,
+                updated_by=None,
                 assigned_by=project.manager
             )
 
@@ -811,7 +1111,8 @@ class ProjectTaskListCreateAPIView(APIView):
         return Response(
             serializer.errors,
             status=status.HTTP_400_BAD_REQUEST
-)
+        )
+
 
 
 class ProjectTaskDetailAPIView(APIView):
@@ -834,9 +1135,7 @@ class ProjectTaskDetailAPIView(APIView):
         profile = getattr(request.user, "profiles", None)
 
         if profile is None:
-            raise PermissionDenied(
-                "User profile not found."
-            )
+            raise PermissionDenied("User profile not found.")
 
         user_role = profile.name.strip().lower()
 
@@ -845,16 +1144,18 @@ class ProjectTaskDetailAPIView(APIView):
             "admin",
             "manager",
             "teamleader",
-          
         ]
 
         # Get task
         tasks = ProjectTask.objects.select_related(
             "project",
-            "assigned_to",
             "assigned_by",
             "created_by",
             "updated_by"
+        ).prefetch_related(
+            "assigned_to"
+        ).filter(
+            is_deleted=False
         )
 
         # Other profiles can access only their assigned tasks
@@ -866,12 +1167,11 @@ class ProjectTaskDetailAPIView(APIView):
         task = tasks.filter(pk=pk).first()
 
         if task is None:
-            raise NotFound(
-                "Project task not found."
-            )
+            raise NotFound("Project task not found.")
 
         return task
 
+    # GET: View task details
     def get(self, request, pk):
 
         task = self.get_object(pk, request)
@@ -886,69 +1186,57 @@ class ProjectTaskDetailAPIView(APIView):
             status=status.HTTP_200_OK
         )
 
-
+    # PUT: Update task
     def put(self, request, pk):
         return self.update_task(request, pk, partial=False)
 
+    # PATCH: Soft delete task
     def patch(self, request, pk):
+
         check_delete_permission(request)
 
-        project = self.get_object(pk)
+        task = self.get_object(pk, request)
 
-        if project is None:
-            return Response(
-                {"error": "Project not found."},
-                status=404
-            )
+        task.is_deleted = True
+        task.updated_by = request.user
 
-        project.is_deleted = True
-        project.save(update_fields=["is_deleted"])
-
-        return Response(
-            {"message": "Project deleted successfully."},
-            status=200
+        task.save(
+            update_fields=["is_deleted", "updated_by", "updated_at"]
         )
 
+        return Response(
+            {"message": "Task deleted successfully."},
+            status=status.HTTP_200_OK
+        )
 
-    def update_task(self, request, pk, partial):
-        task = self.get_object(pk)
+    # Update task
+    def update_task(self, request, pk, partial=False):
 
-        if task is None:
-            return Response({"error": "Task not found."}, status=404)
+        task = self.get_object(pk, request)
 
         serializer = ProjectTaskSerializer(
             task,
             data=request.data,
-            partial=partial
+            partial=partial,
+            context={"request": request}
         )
 
         if serializer.is_valid():
             serializer.save(updated_by=request.user)
+
             return Response(
                 {
                     "message": "Task updated successfully.",
                     "task": serializer.data
                 },
-                status=200
+                status=status.HTTP_200_OK
             )
 
-        return Response(serializer.errors, status=400)
-
-
-    def delete(self, request, pk):
-        check_delete_permission(request)
-
-        task = self.get_object(pk)
-
-        if task is None:
-            return Response({"error": "Task not found."}, status=404)
-
-        task.delete()
-
         return Response(
-            {"message": "Task deleted successfully."},
-            status=200
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
         )
+
 
 
 class ProjectTaskCommentListCreateAPIView(APIView):
@@ -1545,7 +1833,7 @@ class ClientListCreateAPIView(APIView):
 
         serializer.save(
             created_by=request.user,
-            updated_by=request.user,
+            updated_by=None,
         )
 
         return Response(
@@ -1704,6 +1992,7 @@ class ClientRestoreView(APIView):
             status=status.HTTP_200_OK
         )
 
+
 class ProjectListCreateView(generics.ListCreateAPIView):
     serializer_class = ProjectSerializer
     permission_classes = [IsAuthenticated]
@@ -1738,6 +2027,12 @@ class ProjectListCreateView(generics.ListCreateAPIView):
 
         elif user_role == "manager":
             projects = projects.filter(manager=user)
+
+        # TEAM LEADER CAN SEE PROJECTS ASSIGNED THROUGH PROJECT MAPPING
+        elif user_role == "teamleader":
+            projects = projects.filter(
+                project_mappings__assign_to=user
+            )
 
         elif user_role == "client":
             projects = projects.filter(
@@ -1887,6 +2182,7 @@ class ProjectListCreateView(generics.ListCreateAPIView):
         project = serializer.save()
 
         self.notification_results = send_project_notifications(project)
+
     
 
 class ProjectRestoreView(APIView):
@@ -2465,3 +2761,216 @@ class ProjectTaskRestoreView(APIView):
             status=status.HTTP_200_OK
         )
 
+class ProjectMappingListCreateAPIView(APIView):
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def check_manager(self, request):
+        profile = getattr(request.user, "profiles", None)
+
+        return profile and profile.name.lower() == "manager"
+
+    # GET: Manager can see mappings of their own projects
+    def get(self, request):
+        if not self.check_manager(request):
+            return Response(
+                {"message": "Only managers can view project mappings."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        mappings = ProjectMapping.objects.filter(
+            project__manager=request.user
+        ).distinct()
+
+        serializer = ProjectMappingSerializer(mappings, many=True)
+
+        return Response(
+            {
+                "count": mappings.count(),
+                "data": serializer.data
+            },
+            status=status.HTTP_200_OK
+        )
+
+    # POST: Manager assigns team leaders to their project
+    def post(self, request):
+        if not self.check_manager(request):
+            return Response(
+                {"message": "Only managers can assign team leaders."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        serializer = ProjectMappingSerializer(
+            data=request.data,
+            context={"request": request}
+        )
+
+        if serializer.is_valid():
+            serializer.save()
+
+            return Response(
+                {
+                    "message": "Project assigned to team leaders successfully.",
+                    "data": serializer.data
+                },
+                status=status.HTTP_201_CREATED
+            )
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+
+class ProjectMappingDetailAPIView(APIView):
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get_object(self, request, pk):
+        if not str(pk).isdigit():
+            return None
+
+        return ProjectMapping.objects.filter(
+            id=pk,
+            project__manager=request.user
+        ).first()
+
+    # GET: View one project mapping
+    def get(self, request, pk):
+        profile = getattr(request.user, "profiles", None)
+
+        if not profile or profile.name.lower() != "manager":
+            return Response(
+                {"message": "Only managers can view project mappings."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        mapping = self.get_object(request, pk)
+
+        if not mapping:
+            return Response(
+                {"message": "Project mapping not found."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        serializer = ProjectMappingSerializer(mapping)
+
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    # PUT: Replace the mapping details
+    def put(self, request, pk):
+        return self.update_mapping(request, pk, partial=False)
+
+    # PATCH: Partially update the mapping
+    def patch(self, request, pk):
+        return self.update_mapping(request, pk, partial=True)
+
+    def update_mapping(self, request, pk, partial):
+        profile = getattr(request.user, "profiles", None)
+
+        if not profile or profile.name.lower() != "manager":
+            return Response(
+                {"message": "Only managers can update project mappings."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        mapping = self.get_object(request, pk)
+
+        if not mapping:
+            return Response(
+                {"message": "Project mapping not found."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        serializer = ProjectMappingSerializer(
+            mapping,
+            data=request.data,
+            partial=partial,
+            context={"request": request}
+        )
+
+        if serializer.is_valid():
+            serializer.save()
+
+            return Response(
+                {
+                    "message": "Project mapping updated successfully.",
+                    "data": serializer.data
+                },
+                status=status.HTTP_200_OK
+            )
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+class ProjectTeamLeaderListAPIView(APIView):
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+
+        profile = getattr(request.user, "profiles", None)
+
+        if not profile or profile.name.lower() != "manager":
+            return Response(
+                {"message": "Only managers can view team leaders."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        team_leaders = User.objects.filter(
+            profiles__name__iexact="teamleader",
+            status="Active"
+        ).values(
+            "id",
+            "first_name",
+            "last_name",
+            "email"
+        )
+
+        return Response(
+            {
+                "count": team_leaders.count(),
+                "team_leaders": list(team_leaders)
+            },
+            status=status.HTTP_200_OK
+        )
+
+class TeamLeaderDeveloperListAPIView(APIView):
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+
+        profile = getattr(request.user, "profiles", None)
+
+        if not profile or profile.name.lower() != "teamleader":
+            return Response(
+                {"message": "Only team leaders can view developers."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        developers = User.objects.filter(
+            profiles__name__iexact="developer",
+            status="Active"
+        ).select_related("profiles")
+
+        developer_data = []
+
+        for developer in developers:
+            developer_data.append({
+                "id": developer.id,
+                "first_name": developer.first_name,
+                "last_name": developer.last_name,
+                "email": developer.email,
+                "role": developer.profiles.name
+            })
+
+        return Response(
+            {
+                "count": len(developer_data),
+                "developers": developer_data
+            },
+            status=status.HTTP_200_OK
+        )

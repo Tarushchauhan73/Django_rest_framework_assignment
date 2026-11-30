@@ -9,3 +9,12 @@ variables:
   - key: json_web_token_1byk
     secret: true
     disabled: false
+  - key: json_web_token_0ohq
+    secret: true
+    disabled: false
+  - key: json_web_token_16hq
+    secret: true
+    disabled: false
+  - key: json_web_token_178j
+    secret: true
+    disabled: false

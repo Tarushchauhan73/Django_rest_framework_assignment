@@ -8,7 +8,7 @@ from rest_framework import serializers
 from django.contrib.auth import get_user_model
 
 import re
-from .models import Client, Profile, Project, ProjectAttachement 
+from .models import Client, Profile, Project, ProjectAttachement, ProjectMapping, ProjectStatus, ProjectTaskStatus, ProjectType 
 from .models import Project, ProjectAttachement, Client, User
 from .models import ProjectTask, ProjectTaskcomment
 User = get_user_model()
@@ -33,7 +33,25 @@ class StrictStringField(serializers.CharField):
         return value
 
 
+class ProjectTypeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProjectType
+        fields = "__all__"
+        read_only_fields = ["id"]
 
+
+class ProjectStatusSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProjectStatus
+        fields = "__all__"
+        read_only_fields = ["id"]
+
+
+class ProjectTaskStatusSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProjectTaskStatus
+        fields = "__all__"
+        read_only_fields = ["id"]
 
 
 class ProfileSerializer(serializers.ModelSerializer):
@@ -279,6 +297,8 @@ class UserSerializer(serializers.ModelSerializer):
             if self.instance:
                 self.fields["email"].required = False
 
+                self.fields["profile_id"].required = False    
+
     created_by = AssignedUserDetailsSerializer(read_only=True)
 
     updated_by = AssignedUserDetailsSerializer(read_only=True)
@@ -312,7 +332,7 @@ class UserSerializer(serializers.ModelSerializer):
         queryset=Profile.objects.filter(is_active=True),
         source="profiles",
         write_only=True,
-        required=False,
+        required=True,
         allow_null=True,
     )
 
@@ -569,9 +589,13 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
     )
 
     assigned_to = NestedUserField(
-        queryset=User.objects.all(),
-        required=False
-    )
+    many=True,
+    queryset=User.objects.filter(
+        profiles__name__iexact="developer",
+        status="Active"
+    ),
+    required=False
+)
 
     assigned_by = AssignedUserDetailsSerializer(
         read_only=True
@@ -592,10 +616,16 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
             self.fields["title"].required = False
     def validate_assigned_to(self, value):
 
-        if value.profiles is None:
-            raise serializers.ValidationError(
-                "This user does not have an assigned profile."
-            )
+        for user in value:
+            if user.profiles is None:
+                raise serializers.ValidationError(
+                    "This user does not have an assigned profile."
+                )
+
+            if user.profiles.name.lower() != "developer":
+                raise serializers.ValidationError(
+                    "Only developers can be assigned to a task."
+                )
 
         return value
     def validate_title(self, value):
@@ -1191,4 +1221,44 @@ class ProjectDetailsSerializer(serializers.ModelSerializer):
     def get_manager_name(self, obj):
         return f"{obj.manager.first_name} {obj.manager.last_name}"
 
-              
+class ProjectNestedField(serializers.PrimaryKeyRelatedField):
+
+    def use_pk_only_optimization(self):
+        return False
+
+    def to_representation(self, value):
+        return ProjectSerializer(value).data
+
+class ProjectMappingSerializer(serializers.ModelSerializer):
+
+    project = ProjectNestedField(
+        queryset=Project.objects.all()
+    )
+
+    assign_to = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=User.objects.filter(
+            profiles__name__iexact="teamleader",
+            status="Active"
+        )
+    )
+
+    class Meta:
+        model = ProjectMapping
+        fields = [
+            "id",
+            "project",
+            "assign_to",
+            "created_at",
+            "updated_at"
+        ]
+
+    def validate_project(self, project):
+        request = self.context.get("request")
+
+        if project.manager != request.user:
+            raise serializers.ValidationError(
+                "You can only assign team leaders to your own projects."
+            )
+
+        return project

@@ -172,12 +172,82 @@ urlpatterns = [
         name="project-task-comment-detail"
     ),
 
-    # INVALID API URL - KEEP THIS AT THE END
 
-    re_path(
-        r"^.*$",
-        api_not_found,
-        name="api-not-found"
-    ),
+
+    
+
+   # PROJECT TYPE URLS
+
+path(
+    "project-types/",
+    views.ProjectTypeListCreateAPIView.as_view(),
+    name="project-types"
+),
+
+path(
+    "project-types/<str:pk>/",
+    views.ProjectTypeDetailAPIView.as_view(),
+    name="project-type-detail"
+),
+
+# PROJECT STATUS URLS
+
+path(
+    "project-statuses/",
+    views.ProjectStatusListCreateAPIView.as_view(),
+    name="project-statuses"
+),
+
+path(
+    "project-statuses/<str:pk>/",
+    views.ProjectStatusDetailAPIView.as_view(),
+    name="project-status-detail"
+),
+
+# PROJECT TASK STATUS URLS
+
+path(
+    "project-task-statuses/",
+    views.ProjectTaskStatusListCreateAPIView.as_view(),
+    name="project-task-statuses"
+),
+
+path(
+    "project-task-statuses/<str:pk>/",
+    views.ProjectTaskStatusDetailAPIView.as_view(),
+    name="project-task-status-detail"
+),
+
+# PROJECT MAPPING URLS
+
+path(
+    "project-mappings/",
+    views.ProjectMappingListCreateAPIView.as_view(),
+    name="project-mappings"
+),
+
+path(
+    "project-mappings/<str:pk>/",
+    views.ProjectMappingDetailAPIView.as_view(),
+    name="project-mapping-detail"
+),
+
+# TEAM LEADER LIST URL
+
+path(
+    "project-team-leaders/",
+    views.ProjectTeamLeaderListAPIView.as_view(),
+    name="project-team-leaders"
+),
+
+path(
+    "teamleader-developers/",
+    views.TeamLeaderDeveloperListAPIView.as_view(),
+    name="teamleader-developers"
+),
+# INVALID API URL - MUST BE LAST
+
+re_path(r"^.*$", api_not_found, name="api-not-found"),
 
 ]
+

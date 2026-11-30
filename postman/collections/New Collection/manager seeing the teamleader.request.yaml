@@ -1,0 +1,12 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/project-team-leaders/
+method: GET
+body:
+  type: file
+  content:
+    src: ""
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_178j}}"
+order: 24000

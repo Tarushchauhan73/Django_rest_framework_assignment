@@ -1,0 +1,16 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/project-types/
+method: POST
+body:
+  type: json
+  content: |-
+    {
+        "name": "Web Development",
+        "is_active": true,
+        "is_default": false
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_0ohq}}"
+order: 22000

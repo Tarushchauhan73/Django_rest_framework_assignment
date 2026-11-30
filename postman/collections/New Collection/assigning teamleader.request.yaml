@@ -1,0 +1,15 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/project-mappings/
+method: POST
+body:
+  type: json
+  content: |-
+    {
+        "assign_to": [56],
+        "project":18
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_16hq}}"
+order: 25000

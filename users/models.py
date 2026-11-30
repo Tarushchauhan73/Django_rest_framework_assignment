@@ -17,6 +17,7 @@ class Profile(models.Model):
 class ProjectType(models.Model):
     name = models.CharField(max_length=100, unique=True)
     is_active = models.BooleanField(default=True)
+    is_default = models.BooleanField(default=False)
 
     def __str__(self):
         return self.name
@@ -25,6 +26,7 @@ class ProjectType(models.Model):
 class ProjectStatus(models.Model):
     name = models.CharField(max_length=100, unique=True)
     is_active = models.BooleanField(default=True)
+    is_default = models.BooleanField(default=False)
 
     def __str__(self):
         return self.name
@@ -33,10 +35,11 @@ class ProjectStatus(models.Model):
 class ProjectTaskStatus(models.Model):
     name = models.CharField(max_length=100, unique=True)
     is_active = models.BooleanField(default=True)
+    is_default = models.BooleanField(default=False)
 
     def __str__(self):
         return self.name
-
+    
 class BaseModel(models.Model):
 
     created_by = models.ForeignKey(
@@ -318,13 +321,11 @@ class ProjectTask(models.Model):
 
     # Other existing fields...
  
-    assigned_to = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="tasks_assigned_to"
-    )
+    assigned_to = models.ManyToManyField(
+    settings.AUTH_USER_MODEL,
+    blank=True,
+    related_name="tasks_assigned_to"
+)
 
     assigned_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -423,3 +424,30 @@ class ProjectTaskcomment(models.Model):
     def __str__(self):
         return f"Comment by {self.commented_by.email if self.commented_by else 'Unknown'} on task {self.project_task.title}"
 
+class ProjectMapping(models.Model):
+
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.CASCADE,
+        related_name="project_mappings"
+    )
+
+    assign_to = models.ManyToManyField(
+        User,
+        related_name="assigned_projects",
+        blank=True
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project"],
+                name="unique_project_mapping"
+            )
+        ]
+
+    def __str__(self):
+        return f"Project Mapping - {self.project.id}"

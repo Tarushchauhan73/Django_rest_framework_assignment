@@ -1,0 +1,14 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/bulk/projects/
+method: DELETE
+body:
+  type: json
+  content: |-
+    {
+        "ids": [7, 8, 9]
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_0xye}}"
+order: 35000

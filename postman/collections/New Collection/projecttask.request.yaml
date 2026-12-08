@@ -1,5 +1,18 @@
 $kind: http-request
 description: ""
-url: ""
-method: GET
+url: http://127.0.0.1:8000/api/project-tasks/36/
+method: PUT
+body:
+  type: json
+  content: |-
+    {
+        "title": "Create Studentsss",
+        "project": 61,
+        "assigned_to": 59,
+        "status": "in progress"
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_124o}}"
 order: 7000

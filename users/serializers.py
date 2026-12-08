@@ -8,7 +8,7 @@ from rest_framework import serializers
 from django.contrib.auth import get_user_model
 
 import re
-from .models import Client, Profile, Project, ProjectAttachement, ProjectMapping, ProjectStatus, ProjectTaskStatus, ProjectType 
+from .models import Client, Profile, Project, ProjectAttachement, ProjectMapping, ProjectStatus, ProjectSubTask, ProjectTaskStatus, ProjectType 
 from .models import Project, ProjectAttachement, Client, User
 from .models import ProjectTask, ProjectTaskcomment
 User = get_user_model()
@@ -304,7 +304,7 @@ class UserSerializer(serializers.ModelSerializer):
     updated_by = AssignedUserDetailsSerializer(read_only=True)
     
     username = serializers.CharField(
-        required=False,
+        required=True,
         allow_blank=True,
         allow_null=True,
         validators=[],
@@ -333,7 +333,7 @@ class UserSerializer(serializers.ModelSerializer):
         source="profiles",
         write_only=True,
         required=True,
-        allow_null=True,
+        allow_null=True, 
     )
 
     profiles = serializers.SerializerMethodField()
@@ -348,7 +348,13 @@ class UserSerializer(serializers.ModelSerializer):
             }
 
         return None
+    def to_internal_value(self, data):
+        data = data.copy()
 
+        if "profiles" in data:
+            data["profile_id"] = data.pop("profiles")
+
+        return super().to_internal_value(data)
     def validate_email(self, value):
 
         value = value.strip().lower()
@@ -361,6 +367,22 @@ class UserSerializer(serializers.ModelSerializer):
         if existing_user.exists():
             raise serializers.ValidationError(
                 "A user with this email already exists."
+            )
+
+        return value
+
+    def validate_username(self, value):
+
+        value = value.strip()
+
+        existing_user = User.objects.filter(username__iexact=value)
+
+        if self.instance:
+            existing_user = existing_user.exclude(id=self.instance.id)
+
+        if existing_user.exists():
+            raise serializers.ValidationError(
+                "A user with this username already exists."
             )
 
         return value
@@ -579,6 +601,7 @@ class NestedUserField(serializers.PrimaryKeyRelatedField):
         user = User.objects.get(pk=value.pk)
         return AssignedUserDetailsSerializer(user).data
     
+
 class ProjectTaskSerializer(serializers.ModelSerializer):
 
     title = StrictStringField()
@@ -589,13 +612,18 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
     )
 
     assigned_to = NestedUserField(
-    many=True,
-    queryset=User.objects.filter(
-        profiles__name__iexact="developer",
-        status="Active"
-    ),
-    required=False
-)
+        queryset=User.objects.filter(
+            profiles__name__iexact="developer",
+            status="Active"
+        ),
+        required=False
+    )
+
+    # Accept status ID from Postman.
+    status = serializers.PrimaryKeyRelatedField(
+        queryset=ProjectTaskStatus.objects.filter(is_active=True),
+        required=True
+    )
 
     assigned_by = AssignedUserDetailsSerializer(
         read_only=True
@@ -608,77 +636,40 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
     updated_by = AssignedUserDetailsSerializer(
         read_only=True
     )
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-        
         if self.instance:
             self.fields["title"].required = False
+
     def validate_assigned_to(self, value):
 
-        for user in value:
-            if user.profiles is None:
-                raise serializers.ValidationError(
-                    "This user does not have an assigned profile."
-                )
+        if value is None:
+            return value
 
-            if user.profiles.name.lower() != "developer":
-                raise serializers.ValidationError(
-                    "Only developers can be assigned to a task."
-                )
+        if value.profiles is None:
+            raise serializers.ValidationError(
+                "This user does not have an assigned profile."
+            )
+
+        if value.profiles.name.lower() != "developer":
+            raise serializers.ValidationError(
+                "Only developers can be assigned to a task."
+            )
+
+        if value.status != "Active":
+            raise serializers.ValidationError(
+                "Only active developers can be assigned to a task."
+            )
 
         return value
+
     def validate_title(self, value):
-
-        value = value.strip()
-
-        existing_task = ProjectTask.objects.filter(
-            title__iexact=value
-        )
-
-        if self.instance:
-            existing_task = existing_task.exclude(
-                id=self.instance.id
-            )
-
-        if existing_task.exists():
-            raise serializers.ValidationError(
-                "A task with this title already exists."
-            )
-
-        return value
-    
-    
-    def validate_status(self, value):
-        from .models import ProjectTaskStatus
-
-        value = value.strip()
-
-        if not value:
-            raise serializers.ValidationError(
-                "Task status cannot be empty."
-            )
-
-        task_status = ProjectTaskStatus.objects.filter(
-            name__iexact=value
-        ).first()
-
-        if task_status:
-            if not task_status.is_active:
-                raise serializers.ValidationError(
-                    "This task status is inactive."
-                )
-
-            return task_status.name
-
-        task_status = ProjectTaskStatus.objects.create(
-            name=value,
-            is_active=True
-        )
-
-        return task_status.name
+        return value.strip()
 
     def validate_project(self, value):
+
         request = self.context.get("request")
 
         if request:
@@ -698,9 +689,34 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
                     )
 
         return value
-        
+
     def validate(self, attrs):
 
+        request = self.context.get("request")
+
+        user = request.user if request else None
+
+        profile = getattr(user, "profiles", None) if user else None
+
+        role = profile.name.strip().lower() if profile else ""
+
+        # GET VALUES FOR POST, PUT AND PATCH
+        title = attrs.get(
+            "title",
+            self.instance.title if self.instance else None
+        )
+
+        project = attrs.get(
+            "project",
+            self.instance.project if self.instance else None
+        )
+
+        assigned_to = attrs.get(
+            "assigned_to",
+            self.instance.assigned_to if self.instance else None
+        )
+
+        # DATE VALIDATION
         start_date = attrs.get(
             "start_date",
             getattr(self.instance, "start_date", None)
@@ -719,18 +735,71 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
         if start_date and deadline_date:
             if deadline_date < start_date:
                 raise serializers.ValidationError({
-                    "deadline_date":
-                    "Deadline cannot be before the start date."
+                    "deadline_date": "Deadline cannot be before the start date."
                 })
 
         if completion_date and start_date:
             if completion_date < start_date:
                 raise serializers.ValidationError({
-                    "completion_date":
-                    "Completion date cannot be before the start date."
+                    "completion_date": "Completion date cannot be before the start date."
+                })
+
+        # TEAM LEADER VALIDATION
+        if role == "teamleader":
+
+            if not assigned_to:
+                raise serializers.ValidationError({
+                    "assigned_to": "Please select a developer."
+                })
+
+            is_assigned = ProjectMapping.objects.filter(
+                project=project,
+                assign_to=user,
+                developers=assigned_to
+            ).exists()
+
+            if not is_assigned:
+                raise serializers.ValidationError({
+                    "assigned_to": (
+                        "You can assign tasks only to developers "
+                        "assigned by you for this project."
+                    )
+                })
+
+        # DUPLICATE TASK VALIDATION
+        if title and project and assigned_to:
+
+            existing_task = ProjectTask.objects.filter(
+                title__iexact=title.strip(),
+                project=project,
+                assigned_to=assigned_to
+            )
+
+            # Exclude current task during PUT/PATCH
+            if self.instance:
+                existing_task = existing_task.exclude(
+                    id=self.instance.id
+                )
+
+            if existing_task.exists():
+                raise serializers.ValidationError({
+                    "title": (
+                        "This task is already created for this developer "
+                        "in this project."
+                    )
                 })
 
         return attrs
+    def to_representation(self, instance):
+
+        data = super().to_representation(instance)
+
+        data["status"] = {
+            "id": instance.status.id,
+            "name": instance.status.name
+        }
+
+        return data
 
     class Meta:
         model = ProjectTask
@@ -760,6 +829,33 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
             "updated_at"
         ]
 
+
+class ProjectTaskDetailsSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = ProjectTask
+
+        fields = [
+            "id",
+            "title",
+            "start_date",
+            "completion_date",
+            "deadline_date",
+            "status"
+        ]
+
+    def to_representation(self, instance):
+
+        data = super().to_representation(instance)
+
+        data["status"] = {
+            "id": instance.status.id,
+            "name": instance.status.name
+        }
+
+        return data
+
+
 class ProjectTaskDetailsSerializer(serializers.ModelSerializer):
 
     class Meta:
@@ -772,6 +868,18 @@ class ProjectTaskDetailsSerializer(serializers.ModelSerializer):
             "deadline_date",
             "status"
         ]
+
+    def to_representation(self, instance):
+
+        data = super().to_representation(instance)
+
+        data["status"] = {
+            "id": instance.status.id if instance.status else None,
+            "name": instance.status.name if instance.status else None
+        }
+
+        return data
+
 
 class NestedProjectTaskField(serializers.PrimaryKeyRelatedField):
 
@@ -1053,13 +1161,32 @@ class ProjectSerializer(serializers.ModelSerializer):
     def validate_type(self, value):
         from .models import ProjectType
 
-        value = value.strip()
+        value = str(value).strip()
 
         if not value:
             raise serializers.ValidationError(
                 "Project type cannot be empty."
             )
 
+        # If ID is provided
+        if value.isdigit():
+            project_type = ProjectType.objects.filter(
+                id=int(value)
+            ).first()
+
+            if not project_type:
+                raise serializers.ValidationError(
+                    "Invalid project type ID."
+                )
+
+            if not project_type.is_active:
+                raise serializers.ValidationError(
+                    "This project type is inactive."
+                )
+
+            return project_type.name
+
+        # If name is provided
         project_type = ProjectType.objects.filter(
             name__iexact=value
         ).first()
@@ -1072,23 +1199,42 @@ class ProjectSerializer(serializers.ModelSerializer):
 
             return project_type.name
 
+        # Create new type if it does not exist
         project_type = ProjectType.objects.create(
             name=value,
             is_active=True
         )
 
         return project_type.name
-
     def validate_status(self, value):
         from .models import ProjectStatus
 
-        value = value.strip()
+        value = str(value).strip()
 
         if not value:
             raise serializers.ValidationError(
                 "Project status cannot be empty."
             )
 
+        # If ID is provided
+        if value.isdigit():
+            project_status = ProjectStatus.objects.filter(
+                id=int(value)
+            ).first()
+
+            if not project_status:
+                raise serializers.ValidationError(
+                    "Invalid project status ID."
+                )
+
+            if not project_status.is_active:
+                raise serializers.ValidationError(
+                    "This project status is inactive."
+                )
+
+            return project_status.name
+
+        # If name is provided
         project_status = ProjectStatus.objects.filter(
             name__iexact=value
         ).first()
@@ -1101,6 +1247,7 @@ class ProjectSerializer(serializers.ModelSerializer):
 
             return project_status.name
 
+        # Create new status if it does not exist
         project_status = ProjectStatus.objects.create(
             name=value,
             is_active=True
@@ -1189,6 +1336,7 @@ class ProjectSerializer(serializers.ModelSerializer):
         return instance
 
     def to_representation(self, instance):
+
         data = super().to_representation(instance)
 
         data["attachments"] = ProjectAttachementSerializer(
@@ -1197,8 +1345,25 @@ class ProjectSerializer(serializers.ModelSerializer):
             context=self.context,
         ).data
 
-        return data
+        project_type = ProjectType.objects.filter(
+            name__iexact=instance.type
+        ).first()
 
+        project_status = ProjectStatus.objects.filter(
+            name__iexact=instance.status
+        ).first()
+
+        data["type"] = {
+            "id": project_type.id if project_type else None,
+            "name": instance.type
+        }
+
+        data["status"] = {
+            "id": project_status.id if project_status else None,
+            "name": instance.status
+        }
+
+        return data
     def validate_manager(self, value):
 
         if value.status != "Active":
@@ -1254,12 +1419,25 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
         queryset=Project.objects.all()
     )
 
+
+    # Manager assigns Team Leaders
     assign_to = serializers.PrimaryKeyRelatedField(
         many=True,
         queryset=User.objects.filter(
             profiles__name__iexact="teamleader",
             status="Active"
-        )
+        ),
+        required=False
+    )
+
+    # Team Leader assigns Developers
+    developers = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=User.objects.filter(
+            profiles__name__iexact="developer",
+            status="Active"
+        ),
+        required=False
     )
 
     class Meta:
@@ -1268,16 +1446,393 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
             "id",
             "project",
             "assign_to",
+            "developers",
+            "created_at",
+            "updated_at"
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+
+        request = self.context.get("request")
+
+        if not request:
+            raise serializers.ValidationError(
+                "Request context is missing."
+            )
+
+        user = request.user
+        profile = getattr(user, "profiles", None)
+
+        if not profile:
+            raise serializers.ValidationError(
+                "User profile not found."
+            )
+
+        role = profile.name.strip().lower()
+
+        # MANAGER: assign_to is required
+        if role == "manager":
+
+            if not attrs.get("assign_to"):
+                raise serializers.ValidationError({
+                    "assign_to": "Please provide at least one Team Leader ID."
+                })
+
+        # TEAM LEADER: developers is required
+        elif role == "teamleader":
+
+            if not attrs.get("developers"):
+                raise serializers.ValidationError({
+                    "developers": "Please provide at least one Developer ID."
+                })
+
+        else:
+            raise serializers.ValidationError(
+                "You do not have permission to manage project mappings."
+            )
+
+    # Keep your remaining existing validation below this point.
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        # Project is optional during PUT/PATCH updates
+        if self.instance is not None:
+            self.fields["project"].required = False
+
+    def to_representation(self, instance):
+
+        data = super().to_representation(instance)
+
+        data["assign_to"] = [
+            {
+                "id": user.id,
+                "username": user.username,
+                "first_name": user.first_name,
+                "last_name": user.last_name,
+                "email": user.email,
+                "role": user.profiles.name if user.profiles else None
+            }
+            for user in instance.assign_to.all()
+        ]
+        data["developers"] = [
+                    {
+                        "id": user.id,
+                        "username": user.username,
+                        "first_name": user.first_name,
+                        "last_name": user.last_name,
+                        "email": user.email,
+                        "role": user.profiles.name if user.profiles else None
+                    }
+                    for user in instance.developers.all()
+                ]
+
+        return data
+
+    
+    
+    
+    def validate(self, attrs):
+
+        request = self.context.get("request")
+
+        if not request:
+            raise serializers.ValidationError(
+                "Request context is missing."
+            )
+
+        user = request.user
+        profile = getattr(user, "profiles", None)
+
+        if profile is None:
+            raise serializers.ValidationError(
+                "User profile not found."
+            )
+
+        user_role = profile.name.strip().lower()
+
+        project = attrs.get(
+            "project",
+            self.instance.project if self.instance else None
+        )
+
+        # MANAGER VALIDATION
+        if user_role == "manager":
+
+            if not attrs.get("assign_to"):
+                raise serializers.ValidationError({
+                    "assign_to": "Please provide at least one Team Leader ID."
+                })
+
+            if "developers" in attrs:
+                raise serializers.ValidationError({
+                    "developers": "Only Team Leaders can assign Developers."
+                })
+
+            if not project:
+                raise serializers.ValidationError({
+                    "project": "Project is required."
+                })
+
+            if project.manager != user:
+                raise serializers.ValidationError({
+                    "project": "You can only assign team leaders to your own projects."
+                })
+
+            team_leaders = attrs["assign_to"]
+
+            for team_leader in team_leaders:
+
+                existing_mapping = ProjectMapping.objects.filter(
+                    project=project,
+                    assign_to=team_leader
+                )
+
+                if self.instance:
+                    existing_mapping = existing_mapping.exclude(
+                        id=self.instance.id
+                    )
+
+                if existing_mapping.exists():
+                    raise serializers.ValidationError({
+                        "assign_to": (
+                            f"Team Leader with ID {team_leader.id} "
+                            "is already assigned to this project."
+                        )
+                    })
+
+        # TEAM LEADER VALIDATION
+        elif user_role == "teamleader":
+
+            if not attrs.get("developers"):
+                raise serializers.ValidationError({
+                    "developers": "Please provide at least one Developer ID."
+                })
+
+            if "assign_to" in attrs:
+                raise serializers.ValidationError({
+                    "assign_to": "Only Managers can assign Team Leaders."
+                })
+
+            if not self.instance:
+                raise serializers.ValidationError(
+                    "Project mapping must be created by a Manager first."
+                )
+
+            # Check Team Leader owns this mapping
+            if not self.instance.assign_to.filter(id=user.id).exists():
+                raise serializers.ValidationError({
+                    "project": "This project is not assigned to you."
+                })
+
+            # Team Leader cannot change the project
+            if "project" in attrs and attrs["project"].id != self.instance.project_id:
+                raise serializers.ValidationError({
+                    "project": "You cannot change the project assigned to you."
+                })
+
+            requested_developers = attrs["developers"]
+
+            requested_developer_ids = {
+                developer.id for developer in requested_developers
+            }
+
+            # Check duplicates in current mapping
+            existing_developer_ids = set(
+                self.instance.developers.values_list("id", flat=True)
+            )
+
+            already_assigned = (
+                existing_developer_ids & requested_developer_ids
+            )
+
+            if already_assigned:
+                raise serializers.ValidationError({
+                    "developers": (
+                        f"Developer ID(s) {sorted(already_assigned)} "
+                        "already assigned to you for this project."
+                    )
+                })
+
+            # Check assignment by another Team Leader
+            other_mappings = ProjectMapping.objects.filter(
+                project=self.instance.project,
+                developers__in=requested_developers
+            ).exclude(
+                id=self.instance.id
+            ).distinct()
+
+            if other_mappings.exists():
+
+                assigned_developer_ids = set(
+                    other_mappings.values_list(
+                        "developers__id",
+                        flat=True
+                    )
+                )
+
+                conflicting_ids = (
+                    requested_developer_ids & assigned_developer_ids
+                )
+
+                raise serializers.ValidationError({
+                    "developers": (
+                        f"Developer ID(s) {sorted(conflicting_ids)} "
+                        "are already assigned to another Team Leader "
+                        "for this project."
+                    )
+                })
+
+        else:
+            raise serializers.ValidationError(
+                "You do not have permission to manage project mappings."
+            )
+
+        return attrs
+
+
+class ProjectSubTaskSerializer(serializers.ModelSerializer):
+
+    # Accept IDs in POST, return complete details in response
+    project_task = serializers.PrimaryKeyRelatedField(
+        queryset=ProjectTask.objects.filter(is_deleted=False)
+    )
+
+    assigned_to = serializers.PrimaryKeyRelatedField(
+        queryset=User.objects.filter(
+            profiles__name__iexact="developer",
+            status="Active"
+        )
+    )
+
+    status = serializers.PrimaryKeyRelatedField(
+        queryset=ProjectTaskStatus.objects.filter(is_active=True)
+    )
+
+    # User details
+    assigned_by = AssignedUserDetailsSerializer(read_only=True)
+    created_by = AssignedUserDetailsSerializer(read_only=True)
+    updated_by = AssignedUserDetailsSerializer(read_only=True)
+
+    class Meta:
+        model = ProjectSubTask
+
+        fields = [
+            "id",
+            "title",
+            "description",
+            "project_task",
+            "assigned_by",
+            "assigned_to",
+            "status",
+            "created_by",
+            "updated_by",
             "created_at",
             "updated_at"
         ]
 
-    def validate_project(self, project):
-        request = self.context.get("request")
+        read_only_fields = [
+            "id",
+            "assigned_by",
+            "created_by",
+            "updated_by",
+            "created_at",
+            "updated_at"
+        ]
 
-        if project.manager != request.user:
-            raise serializers.ValidationError(
-                "You can only assign team leaders to your own projects."
-            )
+    
+    def validate(self, attrs):
 
-        return project
+        request = self.context["request"]
+        user = request.user
+
+        profile = getattr(user, "profiles", None)
+        role = profile.name.lower() if profile else ""
+
+        project_task = attrs.get(
+            "project_task",
+            self.instance.project_task if self.instance else None
+        )
+
+        assigned_to = attrs.get(
+            "assigned_to",
+            self.instance.assigned_to if self.instance else None
+        )
+
+        title = attrs.get(
+            "title",
+            self.instance.title if self.instance else None
+        )
+
+        if project_task is None:
+            raise serializers.ValidationError({
+                "project_task": "Project task is required."
+            })
+
+        if role == "teamleader":
+
+            # Team leader must be assigned to this project
+            if not ProjectMapping.objects.filter(
+                project=project_task.project,
+                assign_to=user
+            ).exists():
+                raise serializers.ValidationError({
+                    "project_task": "You are not assigned to this project."
+                })
+
+            # Developer must belong to this project
+            if assigned_to and not ProjectMapping.objects.filter(
+                project=project_task.project,
+                developers=assigned_to
+            ).exists():
+                raise serializers.ValidationError({
+                    "assigned_to": "This developer is not assigned to this project."
+                })
+
+        elif role not in ["admin", "superadmin"]:
+            raise serializers.ValidationError({
+                "message": "You do not have permission to create subtasks."
+            })
+
+        if assigned_to and assigned_to.id == user.id:
+            raise serializers.ValidationError({
+                "assigned_to": "You cannot assign a subtask to yourself."
+            })
+
+        # Prevent duplicate subtask assignments
+        if ProjectSubTask.objects.filter(
+            title__iexact=title,
+            project_task=project_task,
+            assigned_to=assigned_to
+        ).exclude(
+            id=self.instance.id if self.instance else None
+        ).exists():
+            raise serializers.ValidationError({
+                "assigned_to": "This developer is already assigned to this subtask."
+            })
+
+        return attrs
+
+    def to_representation(self, instance):
+
+        data = super().to_representation(instance)
+
+        # Parent task details
+        data["project_task"] = ProjectTaskDetailsSerializer(
+            instance.project_task
+        ).data
+
+        # Assigned developer details
+        data["assigned_to"] = (
+            AssignedUserDetailsSerializer(instance.assigned_to).data
+            if instance.assigned_to else None
+        )
+
+        # Status details
+        data["status"] = {
+            "id": instance.status.id,
+            "name": instance.status.name
+        }
+
+        return data

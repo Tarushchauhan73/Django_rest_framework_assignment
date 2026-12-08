@@ -18,7 +18,6 @@ class ProjectType(models.Model):
     name = models.CharField(max_length=100, unique=True)
     is_active = models.BooleanField(default=True)
     is_default = models.BooleanField(default=False)
-
     def __str__(self):
         return self.name
 
@@ -27,7 +26,6 @@ class ProjectStatus(models.Model):
     name = models.CharField(max_length=100, unique=True)
     is_active = models.BooleanField(default=True)
     is_default = models.BooleanField(default=False)
-
     def __str__(self):
         return self.name
 
@@ -36,7 +34,6 @@ class ProjectTaskStatus(models.Model):
     name = models.CharField(max_length=100, unique=True)
     is_active = models.BooleanField(default=True)
     is_default = models.BooleanField(default=False)
-
     def __str__(self):
         return self.name
     
@@ -327,13 +324,13 @@ class ProjectAttachement(models.Model):
 
 class ProjectTask(models.Model):
 
-    # Other existing fields...
- 
-    assigned_to = models.ManyToManyField(
-    settings.AUTH_USER_MODEL,
-    blank=True,
-    related_name="tasks_assigned_to"
-)
+    assigned_to = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="assigned_tasks",
+        null=True,
+        blank=True
+    )
 
     assigned_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -343,65 +340,61 @@ class ProjectTask(models.Model):
         related_name="tasks_assigned_by"
     )
 
-  
-    STATUS_CHOICES = [
-        ("pending", "Pending"),
-        ("in_progress", "In Progress"),
-        ("completed", "Completed"),
-        ("on_hold", "On Hold"),
-    ]
     title = models.CharField(
         max_length=200,
         unique=True
-        )
+    )
 
     project = models.ForeignKey(
         "users.Project",
         on_delete=models.CASCADE,
-        related_name="tasks",
+        related_name="tasks"
     )
 
     start_date = models.DateField(
         null=True,
         blank=True
-        )
+    )
 
     completion_date = models.DateField(
         null=True,
         blank=True
-        )
+    )
 
     deadline_date = models.DateField(
-        null=True, 
+        null=True,
         blank=True
-        )
+    )
 
-    status = models.CharField(
-    max_length=100,
-    default="Pending",
-)
+    status = models.ForeignKey(
+        ProjectTaskStatus,
+        on_delete=models.PROTECT,
+        related_name="project_tasks"
+    )
+
     is_deleted = models.BooleanField(default=False)
+
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="created_project_tasks",
+        related_name="created_project_tasks"
     )
 
     updated_by = models.ForeignKey(
-    settings.AUTH_USER_MODEL,
-    on_delete=models.SET_NULL,
-    null=True,
-    blank=True,
-    related_name="updated_project_task_comments"
-)
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_project_tasks"
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return self.title
-
 
 class ProjectTaskcomment(models.Model):
 
@@ -440,9 +433,17 @@ class ProjectMapping(models.Model):
         related_name="project_mappings"
     )
 
+    # Manager assigns Team Leaders
     assign_to = models.ManyToManyField(
         User,
         related_name="assigned_projects",
+        blank=True
+    )
+
+    # Team Leaders assign Developers
+    developers = models.ManyToManyField(
+        User,
+        related_name="developer_projects",
         blank=True
     )
 
@@ -459,3 +460,50 @@ class ProjectMapping(models.Model):
 
     def __str__(self):
         return f"Project Mapping - {self.project.id}"
+
+class ProjectSubTask(models.Model):
+
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True)
+
+    project_task = models.ForeignKey(
+        ProjectTask,
+        on_delete=models.CASCADE,
+        related_name="subtasks"
+    )
+
+    assigned_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="created_subtasks"
+    )
+
+    assigned_to = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="assigned_subtasks"
+    )
+
+    status = models.ForeignKey(
+        ProjectTaskStatus,
+        on_delete=models.PROTECT
+    )
+
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="subtasks_created"
+    )
+    updated_by = models.ForeignKey(
+    settings.AUTH_USER_MODEL,
+    on_delete=models.SET_NULL,
+    null=True,
+    blank=True,
+    related_name="updated_project_subtasks"
+)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)

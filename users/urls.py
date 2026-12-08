@@ -3,7 +3,7 @@ from django.urls import path, re_path
 from django.http import JsonResponse
 
 from . import views
-from .views import ProfileListView, ProjectTaskCommentListCreateAPIView
+from .views import CommonBulkAPIView, ProfileListView, ProjectTaskCommentListCreateAPIView
 
 
 # Custom response for incorrect API URLs
@@ -245,6 +245,31 @@ path(
     views.TeamLeaderDeveloperListAPIView.as_view(),
     name="teamleader-developers"
 ),
+
+path(
+    "projects/<str:project_id>/progress/",
+    views.ProjectProgressAPIView.as_view(),
+    name="project-progress"
+),
+
+path(
+    "subtasks/",
+    views.ProjectSubTaskListCreateAPIView.as_view(),
+    name="subtask-list-create"
+),
+
+path(
+    "subtasks/<str:pk>/",
+    views.ProjectSubTaskDetailAPIView.as_view(),
+    name="subtask-detail"
+),
+
+path(
+    "bulk/<str:model_key>/",
+    CommonBulkAPIView.as_view(),
+    name="common-bulk-operation"
+),
+
 # INVALID API URL - MUST BE LAST
 
 re_path(r"^.*$", api_not_found, name="api-not-found"),

@@ -1,0 +1,14 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/projects/restore/
+method: PATCH
+body:
+  type: json
+  content: |-
+    {
+        "project_ids": [7,8,9]
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_0xye}}"
+order: 36000

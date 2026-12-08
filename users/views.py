@@ -3,6 +3,7 @@ import profile
 from typing import Self
 
 from django.contrib.auth import get_user_model
+from django.core.mail import send_mail
 from django.db.migrations import serializer
 from django.http import request
 from django.test import client
@@ -25,8 +26,10 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Project, ProjectAttachement, ProjectMapping, ProjectStatus, ProjectTask, ProjectTaskStatus, ProjectTaskcomment, ProjectType
-from .serializers import OldClientSerializer, ProjectAttachementSerializer, ProjectMappingSerializer, ProjectStatusSerializer, ProjectTaskCommentSerializer, ProjectTaskSerializer, ProjectTaskStatusSerializer, ProjectTypeSerializer
+from config import settings
+
+from .models import Project, ProjectAttachement, ProjectMapping, ProjectStatus, ProjectSubTask, ProjectTask, ProjectTaskStatus, ProjectTaskcomment, ProjectType
+from .serializers import OldClientSerializer, ProjectAttachementSerializer, ProjectMappingSerializer, ProjectStatusSerializer, ProjectSubTaskSerializer, ProjectTaskCommentSerializer, ProjectTaskSerializer, ProjectTaskStatusSerializer, ProjectTypeSerializer
 from .models import Client, Project, Profile
 from .serializers import (
     UserSerializer,
@@ -525,21 +528,29 @@ class UserListCreateView(APIView):
 # USER DETAIL, UPDATE AND SOFT DELETE
 
 
+
 class UserDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get_object(self, pk):
+    def get_object(self, pk, allow_admin=False):
 
-        if str(pk).lower() == "null" or str(pk) == "0":
-            raise NotFound("Invalid user URL.")
+        # Invalid URL validation
+        if (
+            str(pk).lower() in ["null", "none"]
+            or not str(pk).isdigit()
+            or int(pk) <= 0
+        ):
+            raise NotFound({
+                "message": "Invalid URL. Please provide a valid user ID."
+            })
 
-        if not str(pk).isdigit():
-            raise NotFound("Invalid user URL.")
+        profile = getattr(self.request.user, "profiles", None)
+        user_role = profile.name.strip().lower() if profile else ""
 
         # Superadmin can access all users
-        if (
-            self.request.user.profiles
-            and self.request.user.profiles.name.strip().lower() == "superadmin"
+        # Admin can access all users when deleting
+        if user_role == "superadmin" or (
+            allow_admin and user_role == "admin"
         ):
             user = User.objects.filter(
                 pk=pk,
@@ -555,29 +566,42 @@ class UserDetailView(APIView):
             ).first()
 
         if user is None:
-            raise NotFound("You are not authorized to access this user.")
+            raise NotFound({
+                "message": "There is no active user with this ID."
+            })
 
         return user
 
-
+    # GET USER
     def get(self, request, pk):
+
         user = self.get_object(pk)
 
-        if user is None:
-            return Response(
-                {"error": "you are not authorized to access this user."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+        return Response(
+            UserSerializer(user).data,
+            status=status.HTTP_200_OK
+        )
 
-        return Response(UserSerializer(user).data)
-
+    # PUT USER
     def put(self, request, pk):
+
         return self.update_user(request, pk, partial=False)
 
-  
+    # PATCH USER / SOFT DELETE
     def patch(self, request, pk):
 
-   
+        action = str(
+            request.data.get("action", "")
+        ).strip().lower()
+
+        if action != "delete":
+            return Response(
+                {
+                    "message": "Invalid action. Please provide action: delete."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         profile = getattr(request.user, "profiles", None)
 
         if profile is None:
@@ -597,8 +621,8 @@ class UserDetailView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        
-        user = self.get_object(pk)
+        # Get user for deletion
+        user = self.get_object(pk, allow_admin=True)
 
         # Soft delete user
         user.status = "Inactive"
@@ -613,27 +637,26 @@ class UserDetailView(APIView):
             status=status.HTTP_200_OK
         )
 
-
+    # COMMON UPDATE METHOD
     def update_user(self, request, pk, partial):
-        user = self.get_object(pk)
 
-        if user is None:
-            return Response(
-                {"error": "User not found."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+        user = self.get_object(pk)
 
         serializer = UserSerializer(
             user,
             data=request.data,
             partial=partial,
         )
+
         serializer.is_valid(raise_exception=True)
+
         serializer.save(updated_by=request.user)
 
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
 
-    
 
 class UserRestoreView(APIView):
     permission_classes = [IsAuthenticated   ]
@@ -731,6 +754,7 @@ class LoginView(APIView):
             {
                 "message": "Login successful.",
                 "user_id": user.id,
+                "role": user.profiles.name if user.profiles else None,
                 "email": user.email,
                 "access": str(refresh.access_token),
                 "refresh": str(refresh),
@@ -744,6 +768,7 @@ class LoginView(APIView):
 
 
 class ProjectTaskListCreateAPIView(APIView):
+
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -751,13 +776,13 @@ class ProjectTaskListCreateAPIView(APIView):
         # GET TASKS
         tasks = ProjectTask.objects.select_related(
             "project",
+            "status",
             "assigned_by",
             "assigned_by__profiles",
             "created_by",
             "created_by__profiles",
             "updated_by",
-            "updated_by__profiles"
-        ).prefetch_related(
+            "updated_by__profiles",
             "assigned_to",
             "assigned_to__profiles"
         ).all()
@@ -776,29 +801,29 @@ class ProjectTaskListCreateAPIView(APIView):
         # ROLE-BASED TASK VISIBILITY
 
         if user_role in ["superadmin", "admin", "human resource"]:
-            # These roles can see all tasks
             pass
 
         elif user_role == "manager":
-            
+
             tasks = tasks.filter(
                 project__manager=request.user
             )
 
         elif user_role == "teamleader":
+
             tasks = tasks.filter(
                 Q(created_by=request.user) |
                 Q(assigned_to=request.user)
             )
 
         elif user_role == "developer":
-           
+
             tasks = tasks.filter(
                 assigned_to=request.user
             )
 
         elif user_role == "client":
-            
+
             tasks = tasks.filter(
                 project__client__email__iexact=request.user.email
             )
@@ -807,9 +832,11 @@ class ProjectTaskListCreateAPIView(APIView):
             tasks = tasks.none()
 
         # IS DELETED FILTER
+
         is_deleted = request.query_params.get("is_deleted")
 
         if is_deleted is not None:
+
             if is_deleted.lower() in ["true", "1"]:
                 tasks = tasks.filter(is_deleted=True)
 
@@ -820,24 +847,32 @@ class ProjectTaskListCreateAPIView(APIView):
             tasks = tasks.filter(is_deleted=False)
 
         # TASK ID FILTER
+
         task_id = request.query_params.get("id")
 
         if task_id:
             tasks = tasks.filter(id=task_id)
 
         # TITLE FILTER
+
         title = request.query_params.get("title")
 
         if title:
-            tasks = tasks.filter(title__icontains=title)
+            tasks = tasks.filter(
+                title__icontains=title
+            )
 
         # PROJECT ID FILTER
+
         project_id = request.query_params.get("project_id")
 
         if project_id:
-            tasks = tasks.filter(project_id=project_id)
+            tasks = tasks.filter(
+                project_id=project_id
+            )
 
         # PROJECT TITLE FILTER
+
         project_title = request.query_params.get("project_title")
 
         if project_title:
@@ -846,6 +881,7 @@ class ProjectTaskListCreateAPIView(APIView):
             )
 
         # ASSIGNED TO FILTER
+
         assigned_to = request.query_params.get("assigned_to")
 
         if assigned_to:
@@ -890,6 +926,7 @@ class ProjectTaskListCreateAPIView(APIView):
             )
 
         # ASSIGNED BY FILTER
+
         assigned_by = request.query_params.get("assigned_by")
 
         if assigned_by:
@@ -925,6 +962,7 @@ class ProjectTaskListCreateAPIView(APIView):
             )
 
         # DATE FILTERS
+
         start_date = request.query_params.get("start_date")
 
         if start_date:
@@ -932,7 +970,9 @@ class ProjectTaskListCreateAPIView(APIView):
                 start_date=start_date
             )
 
-        completion_date = request.query_params.get("completion_date")
+        completion_date = request.query_params.get(
+            "completion_date"
+        )
 
         if completion_date:
             tasks = tasks.filter(
@@ -947,14 +987,24 @@ class ProjectTaskListCreateAPIView(APIView):
             )
 
         # STATUS FILTER
+        # Accept either status ID or status name.
+
         status_filter = request.query_params.get("status")
 
         if status_filter:
-            tasks = tasks.filter(
-                status__iexact=status_filter
-            )
+
+            if status_filter.isdigit():
+                tasks = tasks.filter(
+                    status_id=int(status_filter)
+                )
+
+            else:
+                tasks = tasks.filter(
+                    status__name__iexact=status_filter
+                )
 
         # CREATED BY FILTER
+
         created_by = request.query_params.get("created_by")
 
         if created_by:
@@ -980,7 +1030,8 @@ class ProjectTaskListCreateAPIView(APIView):
                 created_by__email__icontains=created_by_email
             )
 
-     
+        # UPDATED BY FILTER
+
         updated_by = request.query_params.get("updated_by")
 
         if updated_by:
@@ -1006,6 +1057,7 @@ class ProjectTaskListCreateAPIView(APIView):
                 updated_by__email__icontains=updated_by_email
             )
 
+        # CREATED AT FILTER
 
         created_at = request.query_params.get("created_at")
 
@@ -1014,7 +1066,8 @@ class ProjectTaskListCreateAPIView(APIView):
                 created_at__date=created_at
             )
 
-    
+        # UPDATED AT FILTER
+
         updated_at = request.query_params.get("updated_at")
 
         if updated_at:
@@ -1023,12 +1076,14 @@ class ProjectTaskListCreateAPIView(APIView):
             )
 
         # SEARCH FILTER
+
         search = request.query_params.get("search")
 
         if search:
+
             tasks = tasks.filter(
                 Q(title__icontains=search) |
-                Q(status__icontains=search) |
+                Q(status__name__icontains=search) |
                 Q(project__title__icontains=search) |
 
                 Q(assigned_to__first_name__icontains=search) |
@@ -1049,7 +1104,11 @@ class ProjectTaskListCreateAPIView(APIView):
                 Q(updated_by__email__icontains=search)
             )
 
+        # ORDER BY ID
+
         tasks = tasks.order_by("id").distinct()
+
+        # SERIALIZER
 
         serializer = ProjectTaskSerializer(
             tasks,
@@ -1065,9 +1124,12 @@ class ProjectTaskListCreateAPIView(APIView):
             status=status.HTTP_200_OK
         )
 
+    # POST: CREATE TASK
+
     def post(self, request):
 
         # PROFILES ALLOWED TO CREATE TASKS
+
         allowed_profiles = [
             "superadmin",
             "admin",
@@ -1087,6 +1149,7 @@ class ProjectTaskListCreateAPIView(APIView):
         user_role = profile.name.strip().lower()
 
         # CHECK CREATE PERMISSION
+
         if user_role not in allowed_profiles:
             return Response(
                 {
@@ -1094,6 +1157,8 @@ class ProjectTaskListCreateAPIView(APIView):
                 },
                 status=status.HTTP_403_FORBIDDEN
             )
+
+        # VALIDATE REQUEST DATA
 
         serializer = ProjectTaskSerializer(
             data=request.data,
@@ -1105,6 +1170,7 @@ class ProjectTaskListCreateAPIView(APIView):
             project = serializer.validated_data["project"]
 
             # CHECK PROJECT ASSIGNMENT FOR TEAM LEADER
+
             if user_role == "teamleader":
 
                 assigned_project = ProjectMapping.objects.filter(
@@ -1117,14 +1183,14 @@ class ProjectTaskListCreateAPIView(APIView):
                         {
                             "message": (
                                 "You cannot create tasks for this project "
-                                "because it has not been assigned to you. "
-                                
+                                "because it has not been assigned to you."
                             )
                         },
                         status=status.HTTP_403_FORBIDDEN
                     )
 
             # CREATE TASK
+
             task = serializer.save(
                 created_by=request.user,
                 updated_by=None,
@@ -1148,8 +1214,6 @@ class ProjectTaskListCreateAPIView(APIView):
             serializer.errors,
             status=status.HTTP_400_BAD_REQUEST
         )
-
-
 
 class ProjectTaskDetailAPIView(APIView):
     permission_classes = [IsAuthenticated]
@@ -1705,9 +1769,7 @@ class ResetPasswordView(APIView):
 
 
 # CLIENT LIST AND CREATE
-# GET  /api/clients/
-# POST /api/clients/
-# JWT authentication required
+
 
 
 class ClientListCreateAPIView(APIView):
@@ -2069,12 +2131,17 @@ class ProjectListCreateView(generics.ListCreateAPIView):
             projects = projects.filter(
                 project_mappings__assign_to=user
             )
+        # DEVELOPER CAN SEE PROJECTS ASSIGNED THROUGH PROJECT MAPPING
+        elif user_role == "developer":
+            projects = projects.filter(
+                project_mappings__developers=user
+            )
 
         elif user_role == "client":
             projects = projects.filter(
                 client__email__iexact=user.email
             )
-
+        
         else:
             return Project.objects.none()
 
@@ -2262,12 +2329,15 @@ class ProjectRestoreView(APIView):
         )
 class ProjectRestoreView(APIView):
     parser_classes = [JSONParser, FormParser, MultiPartParser]
-    authentication_classes = []
+    authentication_classes = [JWTAuthentication]
     permission_classes = [AllowAny]
 
+    
     def patch(self, request, pk=None):
+
         # Bulk restore
         if pk is None:
+
             project_ids = request.data.get("project_ids")
 
             if not isinstance(project_ids, list) or not project_ids:
@@ -2281,18 +2351,23 @@ class ProjectRestoreView(APIView):
                 is_deleted=True
             )
 
+            if projects.count() != len(set(project_ids)):
+                return Response(
+                    {"error": "Some projects were not found or are already active."},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
             restored_projects = []
 
             for project in projects:
                 project.is_deleted = False
-                project.deleted_at = None
-                project.deleted_by = None
+                project.updated_by = request.user
 
                 project.save(
                     update_fields=[
                         "is_deleted",
-                        "deleted_at",
-                        "deleted_by"
+                        "updated_by",
+                        "updated_at"
                     ]
                 )
 
@@ -2327,14 +2402,13 @@ class ProjectRestoreView(APIView):
             )
 
         project.is_deleted = False
-        project.deleted_at = None
-        project.deleted_by = None
+        project.updated_by = request.user
 
         project.save(
             update_fields=[
                 "is_deleted",
-                "deleted_at",
-                "deleted_by"
+                "updated_by",
+                "updated_at"
             ]
         )
 
@@ -2348,6 +2422,7 @@ class ProjectRestoreView(APIView):
             },
             status=status.HTTP_200_OK
         )
+
     
 class ProfileListView(APIView):
     permission_classes = [AllowAny]
@@ -2835,28 +2910,58 @@ class ProjectTaskRestoreView(APIView):
             status=status.HTTP_200_OK
         )
 
+
 class ProjectMappingListCreateAPIView(APIView):
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated]
 
     def check_manager(self, request):
         profile = getattr(request.user, "profiles", None)
-
         return profile and profile.name.lower() == "manager"
 
     # GET: Manager can see mappings of their own projects
+    
     def get(self, request):
-        if not self.check_manager(request):
+
+        profile = getattr(request.user, "profiles", None)
+
+        if not profile:
             return Response(
-                {"message": "Only managers can view project mappings."},
+                {"message": "User profile not found."},
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        mappings = ProjectMapping.objects.filter(
-            project__manager=request.user
-        ).distinct()
+        role = profile.name.strip().lower()
 
-        serializer = ProjectMappingSerializer(mappings, many=True)
+        # Superadmin and Admin: See all mappings
+        if role in ["superadmin", "admin"]:
+            mappings = ProjectMapping.objects.all()
+
+        # Manager: See mappings of their own projects
+        elif role == "manager":
+            mappings = ProjectMapping.objects.filter(
+                project__manager=request.user
+            )
+
+        # Team Leader: See mappings assigned to them
+        elif role == "teamleader":
+            mappings = ProjectMapping.objects.filter(
+                assign_to=request.user
+            )
+
+        else:
+            return Response(
+                {"message": "You do not have permission to view project mappings."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        mappings = mappings.distinct()
+
+        serializer = ProjectMappingSerializer(
+            mappings,
+            many=True,
+            context={"request": request}
+        )
 
         return Response(
             {
@@ -2866,34 +2971,246 @@ class ProjectMappingListCreateAPIView(APIView):
             status=status.HTTP_200_OK
         )
 
-    # POST: Manager assigns team leaders to their project
+
+    def get_response_data(self, serializer):
+
+        response_data = serializer.data.copy()
+
+        # Remove fields from ProjectMapping
+        response_data.pop("updated_by", None)
+        response_data.pop("updated_at", None)
+
+        # Remove fields from nested Project
+        if isinstance(response_data.get("project"), dict):
+
+            project_data = response_data["project"].copy()
+
+            project_data.pop("updated_by", None)
+            project_data.pop("updated_at", None)
+
+            response_data["project"] = project_data
+
+        return response_data
+
+    # POST: Manager assigns Team Leaders / Team Leader assigns Developers
+    
     def post(self, request):
-        if not self.check_manager(request):
+
+        profile = getattr(request.user, "profiles", None)
+
+        if not profile:
             return Response(
-                {"message": "Only managers can assign team leaders."},
+                {"message": "User profile not found."},
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        serializer = ProjectMappingSerializer(
-            data=request.data,
-            context={"request": request}
-        )
+        role = profile.name.strip().lower()
 
-        if serializer.is_valid():
-            serializer.save()
+        # Manager: Assign Team Leaders
+        
+        if role == "manager":
+
+            serializer = ProjectMappingSerializer(
+                data=request.data,
+                context={"request": request}
+            )
+
+            if serializer.is_valid():
+
+                project = serializer.validated_data["project"]
+                team_leaders = serializer.validated_data.get("assign_to", [])
+
+                if not team_leaders:
+                    return Response(
+                        {"message": "Please provide Team Leader IDs."},
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
+                created_mappings = []
+
+                with transaction.atomic():
+
+                    for team_leader in team_leaders:
+
+                        # Create a separate mapping for each Team Leader
+                        mapping = ProjectMapping.objects.create(
+                            project=project
+                        )
+
+                        mapping.assign_to.add(team_leader)
+
+                        created_mappings.append(mapping)
+
+                        # Send email notification
+                        if team_leader.email:
+
+                            subject = "New Project Assigned to You"
+
+                            message = f"""
+        Hello {team_leader.first_name},
+
+        A new project has been assigned to you.
+
+        Project Details:
+        Project ID: {project.id}
+        Project Name: {project.title}
+
+        Assigned By: {request.user.first_name} {request.user.last_name}
+
+        Please log in to your account to view the project details.
+
+        Thank you,
+        Project Management Team
+        """
+
+                            try:
+                                send_mail(
+                                    subject,
+                                    message,
+                                    settings.DEFAULT_FROM_EMAIL,
+                                    [team_leader.email],
+                                    fail_silently=False
+                                )
+
+                            except Exception as e:
+                                print(
+                                    f"Email sending failed for "
+                                    f"{team_leader.email}: {e}"
+                                )
+
+                response_data = []
+
+                for mapping in created_mappings:
+
+                    response_serializer = ProjectMappingSerializer(
+                        mapping,
+                        context={"request": request}
+                    )
+
+                    data = response_serializer.data.copy()
+                    data.pop("updated_by", None)
+                    data.pop("updated_at", None)
+
+                    response_data.append(data)
+
+                return Response(
+                    {
+                        "message": "Team Leaders assigned successfully.",
+                        "data": response_data
+                    },
+                    status=status.HTTP_201_CREATED
+                )
 
             return Response(
-                {
-                    "message": "Project assigned to team leaders successfully.",
-                    "data": serializer.data
-                },
-                status=status.HTTP_201_CREATED
+                serializer.errors,
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+
+        # Team Leader: Assign Developers
+        elif role == "teamleader":
+
+            project_id = request.data.get("project")
+
+            if (
+                not project_id
+                or not str(project_id).isdigit()
+                or int(project_id) <= 0
+            ):
+                return Response(
+                    {"message": "Please provide a valid project ID."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            mapping = ProjectMapping.objects.filter(
+                project_id=project_id,
+                assign_to=request.user
+            ).first()
+
+            if not mapping:
+                return Response(
+                    {"message": "This project is not assigned to you."},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+            # Check duplicate Developers
+            developer_ids = request.data.get("developers", [])
+
+            if isinstance(developer_ids, list):
+
+                existing_ids = set(
+                    mapping.developers.values_list("id", flat=True)
+                )
+
+                requested_ids = {
+                    int(developer_id)
+                    for developer_id in developer_ids
+                    if str(developer_id).isdigit()
+                }
+
+                duplicate_ids = existing_ids.intersection(
+                    requested_ids
+                )
+
+                if duplicate_ids:
+                    return Response(
+                        {
+                            "message": (
+                                f"Developer ID(s) {sorted(duplicate_ids)} "
+                                "already assigned to this project."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
+            serializer = ProjectMappingSerializer(
+                mapping,
+                data=request.data,
+                partial=True,
+                context={"request": request}
+            )
+
+            if serializer.is_valid():
+
+                # Get requested Developers
+                developers = serializer.validated_data.pop(
+                    "developers", []
+                )
+
+                # Save mapping without replacing existing Developers
+                mapping = serializer.save()
+
+                # Add new Developers without removing old ones
+                if developers:
+                    mapping.developers.add(*developers)
+
+                response_serializer = ProjectMappingSerializer(
+                    mapping,
+                    context={"request": request}
+                )
+
+                return Response(
+                    {
+                        "message": "Developers assigned successfully.",
+                        "data": {
+                            key: value
+                            for key, value in response_serializer.data.items()
+                            if key not in ["updated_by", "updated_at"]
+                        }
+                    },
+                    status=status.HTTP_200_OK
+                )
+
+            return Response(
+                serializer.errors,
+                status=status.HTTP_400_BAD_REQUEST
             )
 
         return Response(
-            serializer.errors,
-            status=status.HTTP_400_BAD_REQUEST
+            {"message": "You do not have permission to assign project members."},
+            status=status.HTTP_403_FORBIDDEN
         )
+
 
 
 class ProjectMappingDetailAPIView(APIView):
@@ -2901,21 +3218,47 @@ class ProjectMappingDetailAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get_object(self, request, pk):
-        if not str(pk).isdigit():
+        if not str(pk).isdigit() or int(pk) <= 0:
             return None
 
-        return ProjectMapping.objects.filter(
-            id=pk,
-            project__manager=request.user
-        ).first()
+        profile = getattr(request.user, "profiles", None)
 
-    # GET: View one project mapping
+        if not profile:
+            return None
+
+        role = profile.name.strip().lower()
+
+        mappings = ProjectMapping.objects.all()
+
+        if role in ["superadmin", "admin"]:
+            pass
+
+        elif role == "manager":
+            mappings = mappings.filter(project__manager=request.user)
+
+        elif role == "teamleader":
+            mappings = mappings.filter(assign_to=request.user)
+
+        else:
+            return None
+
+        return mappings.filter(id=pk).first()
+
+    # GET: Only Manager can view one project mapping
     def get(self, request, pk):
         profile = getattr(request.user, "profiles", None)
 
-        if not profile or profile.name.lower() != "manager":
+        if not profile:
             return Response(
-                {"message": "Only managers can view project mappings."},
+                {"message": "User profile not found."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        role = profile.name.strip().lower()
+
+        if role not in ["superadmin", "admin", "manager", "teamleader"]:
+            return Response(
+                {"message": "You do not have permission to view project mappings."},
                 status=status.HTTP_403_FORBIDDEN
             )
 
@@ -2927,26 +3270,39 @@ class ProjectMappingDetailAPIView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        serializer = ProjectMappingSerializer(mapping)
+        serializer = ProjectMappingSerializer(
+            mapping,
+            context={"request": request}
+        )
 
         return Response(serializer.data, status=status.HTTP_200_OK)
 
-    # PUT: Replace the mapping details
+    # PUT: Only Manager can replace mapping details
     def put(self, request, pk):
+        profile = getattr(request.user, "profiles", None)
+
+        if not profile or profile.name.lower() != "manager":
+            return Response(
+                {"message": "Only managers can replace project mappings."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         return self.update_mapping(request, pk, partial=False)
 
-    # PATCH: Partially update the mapping
+    # PATCH: Manager or assigned Team Leader
     def patch(self, request, pk):
         return self.update_mapping(request, pk, partial=True)
 
     def update_mapping(self, request, pk, partial):
         profile = getattr(request.user, "profiles", None)
 
-        if not profile or profile.name.lower() != "manager":
+        if not profile:
             return Response(
-                {"message": "Only managers can update project mappings."},
+                {"message": "User profile not found."},
                 status=status.HTTP_403_FORBIDDEN
             )
+
+        role = profile.name.strip().lower()
 
         mapping = self.get_object(request, pk)
 
@@ -2954,6 +3310,34 @@ class ProjectMappingDetailAPIView(APIView):
             return Response(
                 {"message": "Project mapping not found."},
                 status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Manager can update only their own project mapping
+        if role == "manager":
+            if mapping.project.manager != request.user:
+                return Response(
+                    {"message": "Project mapping not found."},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+        # Team Leader can update only their assigned mapping
+        elif role == "teamleader":
+            if not partial:
+                return Response(
+                    {"message": "Team Leaders can only use PATCH."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+            if not mapping.assign_to.filter(id=request.user.id).exists():
+                return Response(
+                    {"message": "This project is not assigned to you."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        else:
+            return Response(
+                {"message": "You do not have permission to update project mappings."},
+                status=status.HTTP_403_FORBIDDEN
             )
 
         serializer = ProjectMappingSerializer(
@@ -3048,3 +3432,605 @@ class TeamLeaderDeveloperListAPIView(APIView):
             },
             status=status.HTTP_200_OK
         )
+
+
+
+class ProjectProgressAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, project_id):
+
+        user = request.user
+        profile = getattr(user, "profiles", None)
+
+        if profile is None:
+            return Response(
+                {"message": "You do not have permission to access this project."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        role = profile.name.strip().lower()
+
+        project = get_object_or_404(
+            Project,
+            id=project_id,
+            is_deleted=False
+        )
+
+        # Check project access
+        if role in ["superadmin", "admin"]:
+            pass
+
+        elif role == "manager":
+            if project.manager_id != user.id:
+                return Response(
+                    {"message": "You do not have permission to access this project."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        elif role == "teamleader":
+            assigned = ProjectMapping.objects.filter(
+                project=project,
+                assign_to=user
+            ).exists()
+
+            if not assigned:
+                return Response(
+                    {"message": "You do not have permission to access this project."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        elif role == "client":
+            if not project.client or project.client.email.lower() != user.email.lower():
+                return Response(
+                    {"message": "You do not have permission to access this project."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        else:
+            return Response(
+                {"message": "You do not have permission to access this project."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # Get all active tasks of this project
+        tasks = ProjectTask.objects.filter(
+            project=project,
+            is_deleted=False
+        )
+
+        total_tasks = tasks.count()
+
+        completed_tasks = tasks.filter(
+            status__name__iexact="Completed"
+        ).count()
+
+        pending_tasks = total_tasks - completed_tasks
+
+        # Calculate project percentage
+        percentage = (
+            round((completed_tasks / total_tasks) * 100, 2)
+            if total_tasks > 0
+            else 0
+        )
+
+        return Response(
+            {
+                "project_id": project.id,
+                "project_title": project.title,
+                "project_status": project.status,
+                "total_tasks": total_tasks,
+                "completed_tasks": completed_tasks,
+                "pending_tasks": pending_tasks,
+                "progress_percentage": percentage
+            },
+            status=status.HTTP_200_OK
+        )
+
+
+
+
+class ProjectSubTaskListCreateAPIView(APIView):
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+
+        profile = getattr(request.user, "profiles", None)
+        role = profile.name.lower() if profile else ""
+
+        if role in ["superadmin", "admin"]:
+            subtasks = ProjectSubTask.objects.all()
+
+        elif role == "developer":
+            subtasks = ProjectSubTask.objects.filter(
+                Q(assigned_by=request.user) |
+                Q(assigned_to=request.user)
+            ).distinct()
+
+        else:
+            return Response(
+                {"message": "You do not have permission to view subtasks."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        serializer = ProjectSubTaskSerializer(
+            subtasks,
+            many=True,
+            context={"request": request}
+        )
+
+        return Response({
+            "count": subtasks.count(),
+            "results": serializer.data
+        })
+
+    def post(self, request):
+
+        profile = getattr(request.user, "profiles", None)
+        role = profile.name.lower() if profile else ""
+
+        if role not in ["superadmin", "admin", "teamleader"]:
+            return Response(
+                {
+                    "message": "Only Superadmin, Admin and Team Leader can create subtasks."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        serializer = ProjectSubTaskSerializer(
+            data=request.data,
+            context={"request": request}
+        )
+
+        if serializer.is_valid():
+
+            subtask = serializer.save(
+                assigned_by=request.user,
+                created_by=request.user,
+                updated_by=None
+            )
+
+            response_serializer = ProjectSubTaskSerializer(
+                subtask,
+                context={"request": request}
+            )
+
+            return Response(
+                {
+                    "count": 1,
+                    "results": [response_serializer.data]
+                },
+                status=status.HTTP_201_CREATED
+            )
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+
+class ProjectSubTaskDetailAPIView(APIView):
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get_object(self, request, pk):
+
+        if not str(pk).isdigit() or int(pk) <= 0:
+            return None
+
+        return ProjectSubTask.objects.filter(
+            id=pk
+        ).filter(
+            Q(assigned_by=request.user) |
+            Q(assigned_to=request.user)
+        ).first()
+
+    def get(self, request, pk):
+
+        subtask = self.get_object(request, pk)
+
+        if not subtask:
+            return Response(
+                {"message": "SubTask not found."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        serializer = ProjectSubTaskSerializer(subtask)
+
+        return Response(serializer.data)
+
+    def put(self, request, pk):
+
+        return self.update_subtask(request, pk, partial=False)
+
+    def patch(self, request, pk):
+
+        return self.update_subtask(request, pk, partial=True)
+
+    def update_subtask(self, request, pk, partial):
+
+        subtask = self.get_object(request, pk)
+
+        if not subtask:
+            return Response(
+                {"message": "SubTask not found."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Only the assigned Sub Developer can update the SubTask
+        if subtask.assigned_to != request.user:
+            return Response(
+                {"message": "Only the assigned developer can update this subtask."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        serializer = ProjectSubTaskSerializer(
+            subtask,
+            data=request.data,
+            partial=partial,
+            context={"request": request}
+        )
+
+        if serializer.is_valid():
+
+            serializer.save(updated_by=request.user)
+
+            return Response(
+                {
+                    "message": "SubTask updated successfully.",
+                    "results": serializer.data
+                },
+                status=status.HTTP_200_OK
+            )
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+
+
+from django.db import transaction
+from django.utils import timezone
+from django.db.models import Q
+
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework_simplejwt.authentication import JWTAuthentication
+
+from .models import User, Project, ProjectTask, ProjectTaskcomment, ProjectMapping
+
+
+class CommonBulkAPIView(APIView):
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    # Fields that can be changed for each model
+    MODEL_CONFIG = {
+
+        "users": {
+            "model": User,
+            "update_fields": [
+                "first_name", "last_name", "phone", "status",
+                "country", "gender", "nationality",
+                "permanent_address", "current_address", "profiles_id"
+            ],
+            "delete_field": "status",
+            "delete_value": "Inactive",
+            "delete_roles": ["superadmin", "admin"],
+            "update_roles": ["superadmin", "admin"],
+        },
+
+        "projects": {
+            "model": Project,
+            "update_fields": [
+                "description", "type", "status",
+                "date_of_completion", "client_id", "manager_id"
+            ],
+            "delete_field": "is_deleted",
+            "delete_value": True,
+            "delete_roles": ["superadmin", "admin", "manager"],
+            "update_roles": [
+                "superadmin", "admin", "manager",
+                "teamleader", "developer"
+            ],
+        },
+
+        "tasks": {
+            "model": ProjectTask,
+            "update_fields": [
+                "start_date", "completion_date", "deadline_date",
+                "status_id", "assigned_to_id", "assigned_by_id"
+            ],
+            "delete_field": "is_deleted",
+            "delete_value": True,
+            "delete_roles": [
+                "superadmin", "admin", "manager", "teamleader"
+            ],
+            "update_roles": [
+                "superadmin", "admin", "manager",
+                "teamleader", "developer"
+            ],
+        },
+
+        "comments": {
+            "model": ProjectTaskcomment,
+            "update_fields": ["comment"],
+            "delete_field": "is_deleted",
+            "delete_value": True,
+            "delete_roles": [
+                "superadmin", "admin", "manager",
+                "teamleader", "developer"
+            ],
+            "update_roles": [
+                "superadmin", "admin", "manager",
+                "teamleader", "developer"
+            ],
+        },
+    }
+
+    def get_role(self, request):
+        profile = getattr(request.user, "profiles", None)
+        return profile.name.lower() if profile else ""
+
+    def get_queryset(self, request, model_key, role):
+
+        model = self.MODEL_CONFIG[model_key]["model"]
+        queryset = model.objects.all()
+
+        # Superadmin and Admin can access all records
+        if role in ["superadmin", "admin"]:
+            return queryset
+
+        # Users are restricted to Superadmin and Admin
+        if model_key == "users":
+            return queryset.none()
+
+        # Manager: only projects managed by them
+        if role == "manager":
+
+            if model_key == "projects":
+                return queryset.filter(manager=request.user)
+
+            if model_key == "tasks":
+                return queryset.filter(
+                    project__manager=request.user
+                )
+
+            if model_key == "comments":
+                return queryset.filter(
+                    project_task__project__manager=request.user
+                )
+
+        # Team Leader: only projects mapped to them
+        if role == "teamleader":
+
+            if model_key == "projects":
+                return queryset.filter(
+                    project_mappings__assign_to=request.user
+                ).distinct()
+
+            if model_key == "tasks":
+                return queryset.filter(
+                    project__project_mappings__assign_to=request.user
+                ).distinct()
+
+            if model_key == "comments":
+                return queryset.filter(
+                    project_task__project__project_mappings__assign_to=request.user
+                ).distinct()
+
+        # Developer: only their mapped projects and assigned tasks
+        if role == "developer":
+
+            if model_key == "projects":
+                return queryset.filter(
+                    project_mappings__developers=request.user
+                ).distinct()
+
+            if model_key == "tasks":
+                return queryset.filter(
+                    assigned_to=request.user,
+                    project__project_mappings__developers=request.user
+                ).distinct()
+
+            if model_key == "comments":
+                return queryset.filter(
+                    project_task__assigned_to=request.user,
+                    project_task__project__project_mappings__developers=request.user
+                ).distinct()
+
+        return queryset.none()
+
+    def validate_ids(self, request):
+
+        ids = request.data.get("ids")
+
+        if not isinstance(ids, list) or not ids:
+            return None, Response(
+                {"message": "Please provide a non-empty list of IDs."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if any(
+            isinstance(pk, bool) or not str(pk).isdigit() or int(pk) <= 0
+            for pk in ids
+        ):
+            return None, Response(
+                {"message": "Please provide valid numeric IDs."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        ids = list(set(int(pk) for pk in ids))
+
+        return ids, None
+
+    def get(self, request, model_key):
+        return Response(
+            {"message": "Use PATCH for bulk update or DELETE for bulk soft deletion."},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED
+        )
+
+    def patch(self, request, model_key):
+
+        role = self.get_role(request)
+
+        config = self.MODEL_CONFIG.get(model_key)
+
+        if not config:
+            return Response(
+                {"message": "Invalid model name."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if role not in config["update_roles"]:
+            return Response(
+                {"message": "You do not have permission to update these records."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        ids, error = self.validate_ids(request)
+        if error:
+            return error
+
+        data = request.data.copy()
+        data.pop("ids", None)
+
+        if not data:
+            return Response(
+                {"message": "Please provide fields to update."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        allowed_fields = config["update_fields"]
+
+        invalid_fields = set(data.keys()) - set(allowed_fields)
+
+        if invalid_fields:
+            return Response(
+                {
+                    "message": "These fields cannot be updated.",
+                    "fields": list(invalid_fields)
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Developers can update only their assigned task's progress
+        if role == "developer" and model_key == "tasks":
+            if set(data.keys()) - {"status_id", "completion_date"}:
+                return Response(
+                    {"message": "Developers can only update task status and completion date."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        # Do not allow updating inactive/deleted records
+        queryset = self.get_queryset(request, model_key, role)
+
+        if model_key == "users":
+            queryset = queryset.filter(status="Active")
+        elif model_key in ["projects", "tasks", "comments"]:
+            queryset = queryset.filter(
+                **{config["delete_field"]: False}
+            )
+
+        if queryset.filter(id__in=ids).count() != len(ids):
+            return Response(
+                {
+                    "message": "Some records do not exist, are already deleted, or are not assigned to you."
+                },
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Validate status values for User
+        if model_key == "users" and "status" in data:
+            if data["status"] not in ["Active", "Inactive"]:
+                return Response(
+                    {"message": "User status must be Active or Inactive."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        # Update audit fields when the model supports them
+        model = config["model"]
+        field_names = [field.name for field in model._meta.fields]
+
+        if "updated_by" in field_names:
+            data["updated_by_id"] = request.user.id
+
+        if "updated_at" in field_names:
+            data["updated_at"] = timezone.now()
+
+        with transaction.atomic():
+            updated_count = queryset.filter(id__in=ids).update(**data)
+
+        return Response({
+            "message": f"{model.__name__} records updated successfully.",
+            "updated_count": updated_count
+        })
+
+    def delete(self, request, model_key):
+
+        role = self.get_role(request)
+
+        config = self.MODEL_CONFIG.get(model_key)
+
+        if not config:
+            return Response(
+                {"message": "Invalid model name."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if role not in config["delete_roles"]:
+            return Response(
+                {"message": "You do not have permission to delete these records."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        ids, error = self.validate_ids(request)
+        if error:
+            return error
+
+        queryset = self.get_queryset(request, model_key, role)
+
+        delete_field = config["delete_field"]
+        delete_value = config["delete_value"]
+
+        if model_key == "users":
+            queryset = queryset.exclude(id=request.user.id)
+            queryset = queryset.filter(status="Active")
+        else:
+            queryset = queryset.filter(**{delete_field: False})
+
+        if queryset.filter(id__in=ids).count() != len(ids):
+            return Response(
+                {
+                    "message": "Some records do not exist, are already deleted, or are not assigned to you."
+                },
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        model = config["model"]
+        field_names = [field.name for field in model._meta.fields]
+
+        update_data = {
+            delete_field: delete_value
+        }
+
+        if "updated_by" in field_names:
+            update_data["updated_by_id"] = request.user.id
+
+        if "updated_at" in field_names:
+            update_data["updated_at"] = timezone.now()
+
+        with transaction.atomic():
+            deleted_count = queryset.filter(id__in=ids).update(**update_data)
+
+        return Response({
+            "message": f"{model.__name__} records soft-deleted successfully.",
+            "deleted_count": deleted_count
+        })

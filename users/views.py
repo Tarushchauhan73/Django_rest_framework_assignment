@@ -1,10 +1,11 @@
 
 import profile
 from typing import Self
-
+from django.db import transaction
 from django.contrib.auth import get_user_model
 from django.core.mail import send_mail
 from django.db.migrations import serializer
+from django.utils import timezone
 from django.http import request
 from django.test import client
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
@@ -3692,345 +3693,425 @@ class ProjectSubTaskDetailAPIView(APIView):
         )
 
 
-
-from django.db import transaction
-from django.utils import timezone
-from django.db.models import Q
-
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
-from rest_framework_simplejwt.authentication import JWTAuthentication
-
-from .models import User, Project, ProjectTask, ProjectTaskcomment, ProjectMapping
-
-
 class CommonBulkAPIView(APIView):
-
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated]
 
-    # Fields that can be changed for each model
     MODEL_CONFIG = {
-
         "users": {
             "model": User,
-            "update_fields": [
-                "first_name", "last_name", "phone", "status",
-                "country", "gender", "nationality",
-                "permanent_address", "current_address", "profiles_id"
-            ],
-            "delete_field": "status",
-            "delete_value": "Inactive",
-            "delete_roles": ["superadmin", "admin"],
-            "update_roles": ["superadmin", "admin"],
+            "serializer": UserSerializer,
+            "update_fields": {
+                "username",
+                "first_name",
+                "last_name",
+                "email",
+                "profile",
+                "profile_id",
+                "profiles",
+                "date_of_birth",
+                "gender",
+                "nationality",
+                "blood_group",
+                "phone",
+                "permanent_address",
+                "country",
+                "current_address",
+                "emergency_contact_name",
+                "emergency_contact_number",
+                "emergency_contact_relationship",
+                "status",
+            },
         },
-
         "projects": {
             "model": Project,
-            "update_fields": [
-                "description", "type", "status",
-                "date_of_completion", "client_id", "manager_id"
-            ],
-            "delete_field": "is_deleted",
-            "delete_value": True,
-            "delete_roles": ["superadmin", "admin", "manager"],
-            "update_roles": [
-                "superadmin", "admin", "manager",
-                "teamleader", "developer"
-            ],
+            "serializer": ProjectSerializer,
+            "update_fields": {
+                "title",
+                "description",
+                "type",
+                "date_of_completion",
+                "status",
+                "client",
+                "manager",
+            },
         },
-
         "tasks": {
             "model": ProjectTask,
-            "update_fields": [
-                "start_date", "completion_date", "deadline_date",
-                "status_id", "assigned_to_id", "assigned_by_id"
-            ],
-            "delete_field": "is_deleted",
-            "delete_value": True,
-            "delete_roles": [
-                "superadmin", "admin", "manager", "teamleader"
-            ],
-            "update_roles": [
-                "superadmin", "admin", "manager",
-                "teamleader", "developer"
-            ],
+            "serializer": ProjectTaskSerializer,
+            "update_fields": {
+                "title",
+                "project",
+                "assigned_to",
+                "start_date",
+                "completion_date",
+                "deadline_date",
+                "status",
+            },
         },
-
         "comments": {
             "model": ProjectTaskcomment,
-            "update_fields": ["comment"],
-            "delete_field": "is_deleted",
-            "delete_value": True,
-            "delete_roles": [
-                "superadmin", "admin", "manager",
-                "teamleader", "developer"
-            ],
-            "update_roles": [
-                "superadmin", "admin", "manager",
-                "teamleader", "developer"
-            ],
+            "serializer": ProjectTaskCommentSerializer,
+            "update_fields": {
+                "comment",
+                "project_task",
+                "project",
+            },
         },
     }
 
-    def get_role(self, request):
+    @staticmethod
+    def get_role(request):
         profile = getattr(request.user, "profiles", None)
-        return profile.name.lower() if profile else ""
+        return profile.name.strip().lower() if profile else ""
 
-    def get_queryset(self, request, model_key, role):
+    def get_queryset(self, request, model_key, role, action):
+        queryset = self.MODEL_CONFIG[model_key]["model"].objects.all()
 
-        model = self.MODEL_CONFIG[model_key]["model"]
-        queryset = model.objects.all()
+        if model_key == "users":
+            queryset = queryset.filter(status="Active")
+            if action == "delete" and role in ["superadmin", "admin"]:
+                return queryset
+            if role == "superadmin":
+                return queryset
+            return queryset.filter(pk=request.user.pk)
 
-        # Superadmin and Admin can access all records
-        if role in ["superadmin", "admin"]:
+        if model_key == "projects":
+            return queryset.filter(is_deleted=False)
+
+        if model_key == "tasks":
+            queryset = queryset.filter(is_deleted=False)
+            if not role:
+                return queryset.none()
+            if role not in ["superadmin", "admin", "manager", "teamleader"]:
+                queryset = queryset.filter(assigned_to=request.user)
             return queryset
 
-        # Users are restricted to Superadmin and Admin
-        if model_key == "users":
-            return queryset.none()
-
-        # Manager: only projects managed by them
-        if role == "manager":
-
-            if model_key == "projects":
-                return queryset.filter(manager=request.user)
-
-            if model_key == "tasks":
-                return queryset.filter(
-                    project__manager=request.user
-                )
-
-            if model_key == "comments":
-                return queryset.filter(
-                    project_task__project__manager=request.user
-                )
-
-        # Team Leader: only projects mapped to them
-        if role == "teamleader":
-
-            if model_key == "projects":
-                return queryset.filter(
-                    project_mappings__assign_to=request.user
-                ).distinct()
-
-            if model_key == "tasks":
-                return queryset.filter(
-                    project__project_mappings__assign_to=request.user
-                ).distinct()
-
-            if model_key == "comments":
-                return queryset.filter(
-                    project_task__project__project_mappings__assign_to=request.user
-                ).distinct()
-
-        # Developer: only their mapped projects and assigned tasks
-        if role == "developer":
-
-            if model_key == "projects":
-                return queryset.filter(
-                    project_mappings__developers=request.user
-                ).distinct()
-
-            if model_key == "tasks":
-                return queryset.filter(
-                    assigned_to=request.user,
-                    project__project_mappings__developers=request.user
-                ).distinct()
-
-            if model_key == "comments":
-                return queryset.filter(
-                    project_task__assigned_to=request.user,
-                    project_task__project__project_mappings__developers=request.user
-                ).distinct()
+        if model_key == "comments":
+            return queryset.filter(commented_by=request.user)
 
         return queryset.none()
 
-    def validate_ids(self, request):
-
-        ids = request.data.get("ids")
-
+    @staticmethod
+    def validate_ids(data):
+        ids = data.get("ids")
         if not isinstance(ids, list) or not ids:
             return None, Response(
                 {"message": "Please provide a non-empty list of IDs."},
-                status=status.HTTP_400_BAD_REQUEST
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if any(
-            isinstance(pk, bool) or not str(pk).isdigit() or int(pk) <= 0
-            for pk in ids
-        ):
+        parsed_ids = []
+        for value in ids:
+            if (
+                isinstance(value, bool)
+                or not str(value).isdigit()
+                or int(value) <= 0
+            ):
+                return None, Response(
+                    {"message": "Please provide valid positive numeric IDs."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            parsed_ids.append(int(value))
+
+        if len(set(parsed_ids)) != len(parsed_ids):
             return None, Response(
-                {"message": "Please provide valid numeric IDs."},
+                {"message": "IDs must not contain duplicates."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return parsed_ids, None
+
+    def get_records(self, request, model_key, role, action, ids):
+        queryset = self.get_queryset(request, model_key, role, action)
+        records = list(queryset.filter(pk__in=ids))
+        if len(records) != len(ids):
+            return None, Response(
+                {
+                    "message": (
+                        "Some records do not exist, are inactive or deleted, "
+                        "or are not accessible to you."
+                    )
+                },
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return records, None
+
+    @staticmethod
+    def role_error(model_key, role, action):
+        if action == "delete" and model_key in ["users", "projects", "tasks"]:
+            if role not in ["superadmin", "admin"]:
+                return Response(
+                    {
+                        "message": (
+                            "Only superadmin and admin can delete these records."
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        if model_key == "tasks" and not role:
+            return Response(
+                {"message": "User profile not found."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return None
+
+    
+    def patch(self, request):
+
+        # STEP 1: Validate request body
+        if not hasattr(request.data, "get"):
+            return Response(
+                {"message": "Request body must be an object."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        ids = list(set(int(pk) for pk in ids))
+        # STEP 2: Get model name
+        model_key = request.data.get("model")
 
-        return ids, None
+        if not isinstance(model_key, str) or not model_key.strip():
+            return Response(
+                {"message": "Please provide a valid model name."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
-    def get(self, request, model_key):
-        return Response(
-            {"message": "Use PATCH for bulk update or DELETE for bulk soft deletion."},
-            status=status.HTTP_405_METHOD_NOT_ALLOWED
-        )
-
-    def patch(self, request, model_key):
-
-        role = self.get_role(request)
+        model_key = model_key.strip().lower()
 
         config = self.MODEL_CONFIG.get(model_key)
 
-        if not config:
+        if config is None:
             return Response(
                 {"message": "Invalid model name."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        if role not in config["update_roles"]:
+        # STEP 3: Check user role permission
+        role = self.get_role(request)
+
+        permission_error = self.role_error(
+            model_key, role, "update"
+        )
+
+        if permission_error:
+            return permission_error
+
+        # STEP 4: Get updates list
+        updates = request.data.get("updates")
+
+        if not isinstance(updates, list) or not updates:
             return Response(
-                {"message": "You do not have permission to update these records."},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
-        ids, error = self.validate_ids(request)
-        if error:
-            return error
-
-        data = request.data.copy()
-        data.pop("ids", None)
-
-        if not data:
-            return Response(
-                {"message": "Please provide fields to update."},
+                {"message": "Please provide a non-empty updates list."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        allowed_fields = config["update_fields"]
+        ids = []
+        update_data_list = []
 
-        invalid_fields = set(data.keys()) - set(allowed_fields)
+        # STEP 5: Validate each update object
+        for item in updates:
 
-        if invalid_fields:
-            return Response(
-                {
-                    "message": "These fields cannot be updated.",
-                    "fields": list(invalid_fields)
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        # Developers can update only their assigned task's progress
-        if role == "developer" and model_key == "tasks":
-            if set(data.keys()) - {"status_id", "completion_date"}:
+            if not isinstance(item, dict):
                 return Response(
-                    {"message": "Developers can only update task status and completion date."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-        # Do not allow updating inactive/deleted records
-        queryset = self.get_queryset(request, model_key, role)
-
-        if model_key == "users":
-            queryset = queryset.filter(status="Active")
-        elif model_key in ["projects", "tasks", "comments"]:
-            queryset = queryset.filter(
-                **{config["delete_field"]: False}
-            )
-
-        if queryset.filter(id__in=ids).count() != len(ids):
-            return Response(
-                {
-                    "message": "Some records do not exist, are already deleted, or are not assigned to you."
-                },
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-        # Validate status values for User
-        if model_key == "users" and "status" in data:
-            if data["status"] not in ["Active", "Inactive"]:
-                return Response(
-                    {"message": "User status must be Active or Inactive."},
+                    {"message": "Each update must be an object."},
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
-        # Update audit fields when the model supports them
-        model = config["model"]
-        field_names = [field.name for field in model._meta.fields]
+            record_id = item.get("id")
 
-        if "updated_by" in field_names:
-            data["updated_by_id"] = request.user.id
+            if (
+                isinstance(record_id, bool)
+                or not str(record_id).isdigit()
+                or int(record_id) <= 0
+            ):
+                return Response(
+                    {"message": "Please provide valid positive numeric IDs."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
 
-        if "updated_at" in field_names:
-            data["updated_at"] = timezone.now()
+            record_id = int(record_id)
 
-        with transaction.atomic():
-            updated_count = queryset.filter(id__in=ids).update(**data)
+            # Check duplicate IDs
+            if record_id in ids:
+                return Response(
+                    {"message": "IDs must not contain duplicates."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
 
-        return Response({
-            "message": f"{model.__name__} records updated successfully.",
-            "updated_count": updated_count
-        })
+            ids.append(record_id)
 
-    def delete(self, request, model_key):
+            # Remove ID from update data
+            item_data = {
+                key: value
+                for key, value in item.items()
+                if key != "id"
+            }
 
-        role = self.get_role(request)
+            if not item_data:
+                return Response(
+                    {
+                        "message": f"Please provide fields to update for ID {record_id}."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
 
-        config = self.MODEL_CONFIG.get(model_key)
-
-        if not config:
-            return Response(
-                {"message": "Invalid model name."},
-                status=status.HTTP_400_BAD_REQUEST
+            # STEP 6: Validate allowed fields
+            invalid_fields = (
+                set(item_data.keys()) - config["update_fields"]
             )
 
-        if role not in config["delete_roles"]:
-            return Response(
-                {"message": "You do not have permission to delete these records."},
-                status=status.HTTP_403_FORBIDDEN
-            )
+            if invalid_fields:
+                return Response(
+                    {
+                        "message": "These fields cannot be updated.",
+                        "id": record_id,
+                        "fields": sorted(invalid_fields)
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
 
-        ids, error = self.validate_ids(request)
+            update_data_list.append(item_data)
+
+        # STEP 7: Fetch records according to role permissions
+        records, error = self.get_records(
+            request,
+            model_key,
+            role,
+            "update",
+            ids
+        )
+
         if error:
             return error
 
-        queryset = self.get_queryset(request, model_key, role)
-
-        delete_field = config["delete_field"]
-        delete_value = config["delete_value"]
-
-        if model_key == "users":
-            queryset = queryset.exclude(id=request.user.id)
-            queryset = queryset.filter(status="Active")
-        else:
-            queryset = queryset.filter(**{delete_field: False})
-
-        if queryset.filter(id__in=ids).count() != len(ids):
-            return Response(
-                {
-                    "message": "Some records do not exist, are already deleted, or are not assigned to you."
-                },
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-        model = config["model"]
-        field_names = [field.name for field in model._meta.fields]
-
-        update_data = {
-            delete_field: delete_value
+        # Map records by ID
+        record_map = {
+            record.pk: record
+            for record in records
         }
 
-        if "updated_by" in field_names:
-            update_data["updated_by_id"] = request.user.id
+        serializers = []
+        validation_errors = {}
 
-        if "updated_at" in field_names:
-            update_data["updated_at"] = timezone.now()
+        # STEP 8: Validate and save all records
+        with transaction.atomic():
+
+            for record_id, item_data in zip(ids, update_data_list):
+
+                item_serializer = config["serializer"](
+                    record_map[record_id],
+                    data=item_data,
+                    partial=True,
+                    context={"request": request}
+                )
+
+                if not item_serializer.is_valid():
+                    validation_errors[str(record_id)] = (
+                        item_serializer.errors
+                    )
+
+                serializers.append(item_serializer)
+
+            # STEP 9: Rollback if any record fails validation
+            if validation_errors:
+
+                transaction.set_rollback(True)
+
+            else:
+
+                # STEP 10: Save all records
+                for item_serializer in serializers:
+
+                    if model_key == "comments":
+                        item_serializer.save()
+
+                    else:
+                        item_serializer.save(
+                            updated_by=request.user
+                        )
+
+        # STEP 11: Return validation errors
+        if validation_errors:
+            return Response(
+                {
+                    "message": "Bulk update validation failed.",
+                    "errors": validation_errors
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # STEP 12: Success response
+        return Response(
+            {
+                "message": (
+                    f"{config['model'].__name__} records updated successfully."
+                ),
+                "updated_count": len(records)
+            },
+            status=status.HTTP_200_OK
+        )
+
+
+    def delete(self, request):
+        if not hasattr(request.data, "get"):
+            return Response(
+                {"message": "Request body must be an object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        model_key = request.data.get("model")
+        if not isinstance(model_key, str) or not model_key.strip():
+            return Response(
+                {"message": "Please provide a valid model name."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        model_key = model_key.strip().lower()
+
+        config = self.MODEL_CONFIG.get(model_key)
+        if config is None:
+            return Response(
+                {"message": "Invalid model name."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        role = self.get_role(request)
+        permission_error = self.role_error(model_key, role, "delete")
+        if permission_error:
+            return permission_error
+
+        ids, error = self.validate_ids(request.data)
+        if error:
+            return error
+
+        records, error = self.get_records(
+            request, model_key, role, "delete", ids
+        )
+        if error:
+            return error
 
         with transaction.atomic():
-            deleted_count = queryset.filter(id__in=ids).update(**update_data)
+            if model_key == "comments":
+                for record in records:
+                    record.delete()
+            else:
+                delete_field = (
+                    "status" if model_key == "users" else "is_deleted"
+                )
+                delete_value = "Inactive" if model_key == "users" else True
+                updates = {
+                    delete_field: delete_value,
+                    "updated_at": timezone.now(),
+                }
+                if any(
+                    field.name == "updated_by"
+                    for field in config["model"]._meta.fields
+                ):
+                    updates["updated_by_id"] = request.user.pk
+                config["model"].objects.filter(pk__in=ids).update(**updates)
 
-        return Response({
-            "message": f"{model.__name__} records soft-deleted successfully.",
-            "deleted_count": deleted_count
-        })
+        return Response(
+            {
+                "message": f"{config['model'].__name__} records deleted successfully.",
+                "deleted_count": len(records),
+            },
+            status=status.HTTP_200_OK,
+        )

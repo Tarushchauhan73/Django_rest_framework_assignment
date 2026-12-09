@@ -265,7 +265,7 @@ path(
 ),
 
 path(
-    "bulk/<str:model_key>/",
+    "bulk/",
     CommonBulkAPIView.as_view(),
     name="common-bulk-operation"
 ),

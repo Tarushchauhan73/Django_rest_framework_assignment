@@ -118,7 +118,7 @@ The five standard roles used by the project are:
 4. Client
 5. Human Resource
 
-Additional roles can also be created when required.
+Additional roles can also be created when required. Profiles created through the API are also marked `is_default: true`.
 
 ### Profile API Endpoints
 
@@ -131,7 +131,7 @@ Additional roles can also be created when required.
 | PATCH | `/api/profiles/<id>/` | Partially update a dynamic role |
 | DELETE | `/api/profiles/<id>/` | Delete a dynamic role |
 
-**Default-role protection:** The standard roles are protected from update and delete operations. Dynamic roles can be updated or deleted.
+New profiles are created with `is_default: true` and record their creator. Only superadmin and admin users can create, update, or delete profiles. Superadmins can manage any profile; admins can manage only profiles they created and cannot modify or delete profiles created by superadmins. Profiles without recorded creator information are restricted to superadmins. Profile deletion is permanent.
 
 ### Creating a Dynamic Profile
 
@@ -145,7 +145,7 @@ Example request:
 }
 ```
 
-The API creates the new role if it does not already exist.
+Only a superadmin or admin can create a profile. The API creates the new role if it does not already exist and marks it as a default profile.
 
 ## User Management
 
@@ -154,6 +154,8 @@ The User API supports user creation, retrieval, updating, and soft deletion.
 ### Creating a User
 
 The email field is required when creating a user. Other fields can be supplied according to the serializer and model validation rules.
+
+The top-level `email` is the primary login email. Use `communications` to provide multiple emails and phone numbers; mark exactly one email as primary and optionally one phone number as primary. Use `addresses` for primary and secondary addresses. On updates, include an existing entry's `id` to edit or promote it; omitted entries are retained.
 
 If a password is not supplied, the API generates a default password from the part of the email address before `@`, followed by `@123`.
 
@@ -306,7 +308,7 @@ The local API base URL is:
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/auth/login/` | Log in with email and password |
+| POST | `/api/login/` | Log in with primary email and password |
 | POST | `/api/auth/token/refresh/` | Refresh an access token |
 | POST | `/api/auth/send-otp/` | Send an OTP to email |
 | POST | `/api/auth/verify-otp/` | Verify an OTP |
@@ -368,9 +370,33 @@ The local API base URL is:
     "gender": "Male",
     "nationality": "Indian",
     "blood_group": "O+",
-    "phone": "9876543210",
-    "permanent_address": "Ambala City, Haryana",
-    "current_address": "Mohali, Punjab",
+    "communications": [
+        {
+            "kind": "email",
+            "value": "user@example.com",
+            "is_primary": true
+        },
+        {
+            "kind": "email",
+            "value": "alternate@example.com",
+            "is_primary": false
+        },
+        {
+            "kind": "phone",
+            "value": "9876543210",
+            "is_primary": true
+        }
+    ],
+    "addresses": [
+        {
+            "address": "Ambala City, Haryana",
+            "is_primary": true
+        },
+        {
+            "address": "Mohali, Punjab",
+            "is_primary": false
+        }
+    ],
     "emergency_contact_name": "Emergency Contact",
     "emergency_contact_number": "9876501234",
     "emergency_contact_relationship": "Parent",
@@ -382,7 +408,7 @@ Use values that match the choices defined in your `User` model. Add the `image` 
 
 ### 2. Log In
 
-**POST** `/api/auth/login/`
+**POST** `/api/login/`
 
 ```json
 {

@@ -3,12 +3,25 @@ from urllib import request
 from urllib import request
 from xml.dom.minidom import Attr
 
+from django.db import transaction
 from django.db.models import Value
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
 
 import re
-from .models import Client, Profile, Project, ProjectAttachement, ProjectMapping, ProjectStatus, ProjectSubTask, ProjectTaskStatus, ProjectType 
+from .models import (
+    Client,
+    Profile,
+    Project,
+    ProjectAttachement,
+    ProjectMapping,
+    ProjectStatus,
+    ProjectSubTask,
+    ProjectTaskStatus,
+    ProjectType,
+    UserAddress,
+    UsersCommunication,
+)
 from .models import Project, ProjectAttachement, Client, User
 from .models import ProjectTask, ProjectTaskcomment
 User = get_user_model()
@@ -287,9 +300,50 @@ class AssignedUserDetailsSerializer(serializers.ModelSerializer):
         ]
 
 
+class UsersCommunicationSerializer(serializers.ModelSerializer):
+    id = serializers.IntegerField(required=False, min_value=1)
+    is_primary = serializers.BooleanField(required=False)
+
+    class Meta:
+        model = UsersCommunication
+        fields = ["id", "kind", "value", "is_primary"]
+
+
+class UserAddressSerializer(serializers.ModelSerializer):
+    id = serializers.IntegerField(required=False, min_value=1)
+    is_primary = serializers.BooleanField(required=False)
+
+    class Meta:
+        model = UserAddress
+        fields = ["id", "address", "is_primary"]
+
+
 class UserSerializer(serializers.ModelSerializer):
     first_name = StrictStringField(required=False)
     last_name = StrictStringField(required=False)
+    phone = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+    )
+    permanent_address = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+    )
+    current_address = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+    )
+    communications = UsersCommunicationSerializer(
+        many=True,
+        required=False,
+    )
+    addresses = UserAddressSerializer(
+        many=True,
+        required=False,
+    )
 
     def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -369,7 +423,273 @@ class UserSerializer(serializers.ModelSerializer):
                 "A user with this email already exists."
             )
 
+        existing_contact = UsersCommunication.objects.filter(
+            kind=UsersCommunication.Kind.EMAIL,
+            value__iexact=value,
+        )
+        if self.instance:
+            existing_contact = existing_contact.exclude(
+                user_id=self.instance.pk
+            )
+        if existing_contact.exists():
+            raise serializers.ValidationError(
+                "This email is already used by another user."
+            )
+
         return value
+
+    def validate(self, attrs):
+        communications = attrs.get("communications", [])
+        addresses = attrs.get("addresses", [])
+
+        primary_by_kind = {}
+        seen_contacts = set()
+        for contact in communications:
+            contact_id = contact.get("id")
+            if contact_id and self.instance:
+                if not UsersCommunication.objects.filter(
+                    pk=contact_id,
+                    user=self.instance,
+                ).exists():
+                    raise serializers.ValidationError({
+                        "communications": (
+                            f"Communication ID {contact_id} does not belong "
+                            "to this user."
+                        )
+                    })
+            elif contact_id:
+                raise serializers.ValidationError({
+                    "communications": (
+                        "Communication IDs cannot be supplied when creating "
+                        "a user."
+                    )
+                })
+
+            kind = contact["kind"]
+            value = contact["value"].strip()
+            if kind == UsersCommunication.Kind.EMAIL:
+                value = serializers.EmailField().run_validation(value).lower()
+            elif not value:
+                raise serializers.ValidationError({
+                    "communications": "Phone values cannot be blank."
+                })
+            contact["value"] = value
+
+            contact_key = (kind, value.casefold())
+            if contact_key in seen_contacts:
+                raise serializers.ValidationError({
+                    "communications": "Duplicate communication values are not allowed."
+                })
+            seen_contacts.add(contact_key)
+
+            if contact.get("is_primary", False):
+                if kind in primary_by_kind:
+                    raise serializers.ValidationError({
+                        "communications": (
+                            f"Only one primary {kind} is allowed per user."
+                        )
+                    })
+                primary_by_kind[kind] = value
+
+            existing_contact = UsersCommunication.objects.filter(
+                kind=kind,
+                value__iexact=value,
+            )
+            if contact_id:
+                existing_contact = existing_contact.exclude(pk=contact_id)
+            if kind == UsersCommunication.Kind.EMAIL:
+                if self.instance:
+                    if existing_contact.exclude(
+                        user_id=self.instance.pk
+                    ).exists():
+                        raise serializers.ValidationError({
+                            "communications": (
+                                "This email is already used by another user."
+                            )
+                        })
+                    matching_own_contact = existing_contact.filter(
+                        user_id=self.instance.pk
+                    )
+                    if matching_own_contact.exists():
+                        current_primary_match = (
+                            contact.get("is_primary", False)
+                            and matching_own_contact.filter(
+                                is_primary=True
+                            ).exists()
+                        )
+                        if not current_primary_match:
+                            raise serializers.ValidationError({
+                                "communications": (
+                                    "This email is already used by this user."
+                                )
+                            })
+                elif existing_contact.exists():
+                    raise serializers.ValidationError({
+                        "communications": (
+                            "This email is already used by another user."
+                        )
+                    })
+            elif self.instance and existing_contact.filter(
+                user_id=self.instance.pk
+            ).exists():
+                raise serializers.ValidationError({
+                    "communications": (
+                        "This phone number is already used by this user."
+                    )
+                })
+
+        primary_email = primary_by_kind.get(
+            UsersCommunication.Kind.EMAIL
+        )
+        if self.instance and not primary_email:
+            current_primary_email = self.instance.communications.filter(
+                kind=UsersCommunication.Kind.EMAIL,
+                is_primary=True,
+            ).first()
+            if current_primary_email and any(
+                contact.get("id") == current_primary_email.pk
+                and (
+                    contact["kind"] != UsersCommunication.Kind.EMAIL
+                    or not contact.get("is_primary", False)
+                )
+                for contact in communications
+            ):
+                raise serializers.ValidationError({
+                    "communications": (
+                        "A primary email cannot be removed or demoted."
+                    )
+                })
+
+        if primary_email:
+            if "email" in attrs and attrs["email"].strip().casefold() != primary_email.casefold():
+                raise serializers.ValidationError({
+                    "email": (
+                        "The primary communication email must match the "
+                        "user's primary email."
+                    )
+                })
+            if "email" not in attrs and self.instance is None:
+                attrs["email"] = primary_email
+
+        target_email = primary_email or attrs.get(
+            "email",
+            self.instance.email if self.instance else None,
+        )
+        if target_email:
+            target_email = target_email.strip().lower()
+            for contact in communications:
+                if (
+                    contact["kind"] == UsersCommunication.Kind.EMAIL
+                    and contact["value"].casefold()
+                    == target_email.casefold()
+                    and not contact.get("is_primary", False)
+                ):
+                    raise serializers.ValidationError({
+                        "communications": (
+                            "The primary email must be marked as primary."
+                        )
+                    })
+
+            duplicate_users = User.objects.filter(
+                email__iexact=target_email
+            )
+            if self.instance:
+                duplicate_users = duplicate_users.exclude(
+                    pk=self.instance.pk
+                )
+            if duplicate_users.exists():
+                raise serializers.ValidationError({
+                    "email": "A user with this email already exists."
+                })
+
+            duplicate_contacts = UsersCommunication.objects.filter(
+                kind=UsersCommunication.Kind.EMAIL,
+                value__iexact=target_email,
+            )
+            if self.instance:
+                duplicate_contacts = duplicate_contacts.exclude(
+                    user_id=self.instance.pk
+                )
+            if duplicate_contacts.exists():
+                raise serializers.ValidationError({
+                    "email": "This email is already used by another user."
+                })
+
+            if (
+                self.instance
+                and "email" in attrs
+                and target_email.casefold() != self.instance.email.casefold()
+            ):
+                existing_secondary = self.instance.communications.filter(
+                    kind=UsersCommunication.Kind.EMAIL,
+                    value__iexact=target_email,
+                    is_primary=False,
+                ).exists()
+                matching_primary_input = any(
+                    contact["kind"] == UsersCommunication.Kind.EMAIL
+                    and contact.get("is_primary", False)
+                    and contact["value"].casefold()
+                    == target_email.casefold()
+                    for contact in communications
+                )
+                if existing_secondary and not matching_primary_input:
+                    raise serializers.ValidationError({
+                        "email": (
+                            "Use the communication entry to promote an "
+                            "existing secondary email."
+                        )
+                    })
+
+        if len([item for item in addresses if item.get("is_primary")]) > 1:
+            raise serializers.ValidationError({
+                "addresses": "Only one primary address is allowed per user."
+            })
+
+        for address in addresses:
+            address_id = address.get("id")
+            if address_id and self.instance:
+                if not UserAddress.objects.filter(
+                    pk=address_id,
+                    user=self.instance,
+                ).exists():
+                    raise serializers.ValidationError({
+                        "addresses": (
+                            f"Address ID {address_id} does not belong to "
+                            "this user."
+                        )
+                    })
+            elif address_id:
+                raise serializers.ValidationError({
+                    "addresses": (
+                        "Address IDs cannot be supplied when creating a user."
+                    )
+                })
+
+        if "addresses" in attrs and (
+            "permanent_address" in attrs or "current_address" in attrs
+        ):
+            raise serializers.ValidationError({
+                "addresses": (
+                    "Use either the addresses list or legacy address fields, "
+                    "not both."
+                )
+            })
+
+        primary_phone = primary_by_kind.get(
+            UsersCommunication.Kind.PHONE
+        )
+        if (
+            primary_phone
+            and attrs.get("phone") not in (None, "", primary_phone)
+        ):
+            raise serializers.ValidationError({
+                "phone": (
+                    "The primary communication phone must match the user's "
+                    "primary phone."
+                )
+            })
+
+        return attrs
 
     def validate_username(self, value):
 
@@ -414,6 +734,8 @@ class UserSerializer(serializers.ModelSerializer):
             "nationality",
             "image",
             "blood_group",
+            "communications",
+            "addresses",
             "phone",
             "permanent_address",
             "country",
@@ -462,7 +784,11 @@ class UserSerializer(serializers.ModelSerializer):
             )
 
         if self.instance and self.instance.profiles:
-            if self.instance.profiles.is_default:
+            current_profile = self.instance.profiles
+            if (
+                current_profile.is_default
+                and current_profile.created_by_id is None
+            ):
                 raise serializers.ValidationError(
                     "Default profiles cannot be edited."
                 )
@@ -479,9 +805,13 @@ class UserSerializer(serializers.ModelSerializer):
 
         return profile
             
+    @transaction.atomic
     def create(self, validated_data):
-        # Get the profile selected by the user.
-        profile = validated_data.pop("profiles", None)
+        communications = validated_data.pop("communications", [])
+        addresses = validated_data.pop("addresses", [])
+        profile = validated_data.pop("profile", None)
+        profiles = validated_data.pop("profiles", None)
+        profile = profile or profiles
 
         if profile is None:
             profile = Profile.objects.filter(
@@ -505,53 +835,156 @@ class UserSerializer(serializers.ModelSerializer):
         user.profiles = profile
         user.set_password(password)
         user.save()
+        self._save_communications(user, communications)
+        self._save_addresses(user, addresses)
 
         return user
 
-    
-def update(self, instance, validated_data):
-    password = validated_data.pop("password", None)
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        communications = validated_data.pop("communications", None)
+        addresses = validated_data.pop("addresses", None)
+        password = validated_data.pop("password", None)
+        if communications and any(
+            contact["kind"] == UsersCommunication.Kind.EMAIL
+            and contact.get("is_primary", False)
+            for contact in communications
+        ):
+            validated_data.pop("email", None)
 
-    # Handle profile update
-    profile = validated_data.pop("profile", None)
+        profile = validated_data.pop("profile", None)
+        profiles = validated_data.pop("profiles", None)
+        profile = profile or profiles
+        if profile is not None:
+            if (
+                instance.profiles
+                and instance.profiles.is_default
+                and instance.profiles.created_by_id is None
+            ):
+                raise serializers.ValidationError({
+                    "profile": "Default profiles cannot be edited."
+                })
+            instance.profiles = profile
 
-    if profile is not None:
-        if instance.profiles and instance.profiles.is_default:
-            raise serializers.ValidationError({
-                "profile": "Default profiles cannot be edited."
-            })
-
-        instance.profiles = profile
-
-    # Preserve the existing username if it wasn't supplied.
-    if "username" not in validated_data:
-        validated_data["username"] = instance.username
-
-    new_username = validated_data.get("username")
-
-    if new_username == "":
-        new_username = None
-        validated_data["username"] = None
-
-    # Check whether another user already has this username.
-    if new_username is not None:
-        username_exists = User.objects.filter(
-            username=new_username
-        ).exclude(pk=instance.pk).exists()
-
-        if username_exists:
+        new_username = validated_data.get("username", instance.username)
+        if new_username == "":
+            new_username = None
+            validated_data["username"] = None
+        if new_username is not None and User.objects.filter(
+            username__iexact=new_username
+        ).exclude(pk=instance.pk).exists():
             raise serializers.ValidationError({
                 "username": "This username is already in use."
             })
 
-    for field, value in validated_data.items():
-        setattr(instance, field, value)
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
 
-    if password:
-        instance.set_password(password)
+        if password:
+            instance.set_password(password)
 
-    instance.save()
-    return instance
+        instance.save()
+        if communications is not None:
+            self._save_communications(instance, communications)
+        if addresses is not None:
+            self._save_addresses(instance, addresses)
+        return instance
+
+    @staticmethod
+    def _save_communications(user, communications):
+        for data in communications:
+            if (
+                data["kind"] == UsersCommunication.Kind.EMAIL
+                and data.get("is_primary")
+            ):
+                UserSerializer._save_communication(user, data)
+        for data in communications:
+            if (
+                data["kind"] != UsersCommunication.Kind.EMAIL
+                or not data.get("is_primary")
+            ):
+                UserSerializer._save_communication(user, data)
+
+    @staticmethod
+    def _save_communication(user, data):
+        contact_id = data.get("id")
+        if contact_id:
+            contact = UsersCommunication.objects.get(
+                pk=contact_id,
+                user=user,
+            )
+            contact.kind = data["kind"]
+            contact.value = data["value"]
+            if "is_primary" in data:
+                contact.is_primary = data["is_primary"]
+            contact.save()
+        elif data.get("is_primary"):
+            contact = UsersCommunication.objects.filter(
+                user=user,
+                kind=data["kind"],
+                is_primary=True,
+            ).first()
+            if (
+                contact
+                and contact.value.casefold() == data["value"].casefold()
+            ):
+                return
+            if contact:
+                contact.value = data["value"]
+                contact.save()
+            else:
+                UsersCommunication.objects.create(
+                    user=user,
+                    kind=data["kind"],
+                    value=data["value"],
+                    is_primary=True,
+                )
+        else:
+            UsersCommunication.objects.create(
+                user=user,
+                kind=data["kind"],
+                value=data["value"],
+                is_primary=False,
+            )
+        if (
+            data["kind"] == UsersCommunication.Kind.EMAIL
+            and data.get("is_primary")
+        ):
+            user.email = data["value"]
+
+    @staticmethod
+    def _save_addresses(user, addresses):
+        for data in addresses:
+            address_id = data.get("id")
+            if address_id:
+                address = UserAddress.objects.get(
+                    pk=address_id,
+                    user=user,
+                )
+                address.address = data["address"]
+                if "is_primary" in data:
+                    address.is_primary = data["is_primary"]
+                address.save()
+            elif data.get("is_primary"):
+                address = UserAddress.objects.filter(
+                    user=user,
+                    is_primary=True,
+                ).first()
+                if address:
+                    address.address = data["address"]
+                    address.save()
+                else:
+                    UserAddress.objects.create(
+                        user=user,
+                        address=data["address"],
+                        is_primary=True,
+                    )
+            else:
+                UserAddress.objects.create(
+                    user=user,
+                    address=data["address"],
+                    is_primary=False,
+                )
 
 
 class ProjectDetailsSerializer(serializers.ModelSerializer):
@@ -1556,6 +1989,37 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
             "project",
             self.instance.project if self.instance else None
         )
+
+        if user_role in ["superadmin", "admin"]:
+            if project is None:
+                raise serializers.ValidationError({
+                    "project": "Project is required."
+                })
+
+            if (
+                self.instance is None
+                and not attrs.get("assign_to")
+                and not attrs.get("developers")
+            ):
+                raise serializers.ValidationError({
+                    "members": (
+                        "Provide at least one Team Leader or Developer."
+                    )
+                })
+
+            existing_mapping = ProjectMapping.objects.filter(
+                project=project
+            )
+            if self.instance:
+                existing_mapping = existing_mapping.exclude(
+                    pk=self.instance.pk
+                )
+            if existing_mapping.exists():
+                raise serializers.ValidationError({
+                    "project": "A mapping already exists for this project."
+                })
+
+            return attrs
 
         # MANAGER VALIDATION
         if user_role == "manager":

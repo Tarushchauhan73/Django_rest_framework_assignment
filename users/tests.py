@@ -58,8 +58,20 @@ class UserContactSerializerTests(TestCase):
                 },
             ],
             "addresses": [
-                {"address": "Primary address", "is_primary": True},
-                {"address": "Secondary address", "is_primary": False},
+                {
+                    "address": "Primary address",
+                    "city": "Springfield",
+                    "state": "IL",
+                    "zip_code": "62701",
+                    "is_primary": True,
+                },
+                {
+                    "address": "Secondary address",
+                    "city": "Madison",
+                    "state": "WI",
+                    "zip_code": "53703",
+                    "is_primary": False,
+                },
             ],
         })
 
@@ -84,6 +96,57 @@ class UserContactSerializerTests(TestCase):
             user.addresses.get(is_primary=False).address,
             "Secondary address",
         )
+        primary_address = user.addresses.get(is_primary=True)
+        self.assertEqual(primary_address.city, "Springfield")
+        self.assertEqual(primary_address.state, "IL")
+        self.assertEqual(primary_address.zip_code, "62701")
+        serialized_addresses = UserSerializer(user).data["addresses"]
+        serialized_primary_address = next(
+            item
+            for item in serialized_addresses
+            if item["address"] == "Primary address"
+        )
+        self.assertEqual(serialized_primary_address["city"], "Springfield")
+        self.assertEqual(serialized_primary_address["state"], "IL")
+        self.assertEqual(serialized_primary_address["zip_code"], "62701")
+
+    def test_address_update_preserves_omitted_location_fields(self):
+        user = User.objects.create_user(
+            username="address-update-user",
+            email="address-update@example.com",
+            password="test-password",
+            profiles=self.profile,
+        )
+        address = UserAddress.objects.create(
+            user=user,
+            address="Old address",
+            city="Old city",
+            state="Old state",
+            zip_code="12345",
+            is_primary=True,
+        )
+        serializer = UserSerializer(
+            user,
+            data={
+                "addresses": [
+                    {
+                        "id": address.pk,
+                        "address": "Updated address",
+                        "state": "Updated state",
+                    }
+                ]
+            },
+            partial=True,
+        )
+
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+        address.refresh_from_db()
+
+        self.assertEqual(address.address, "Updated address")
+        self.assertEqual(address.city, "Old city")
+        self.assertEqual(address.state, "Updated state")
+        self.assertEqual(address.zip_code, "12345")
 
     def test_secondary_email_can_be_promoted_and_used_for_login(self):
         user = User.objects.create_user(

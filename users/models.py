@@ -76,7 +76,10 @@ class BaseModel(models.Model):
 
 # User Model
 
-class User(AbstractUser,BaseModel):
+
+class User(AbstractUser, BaseModel):
+    
+    is_deleted = models.BooleanField(default=False)
 
     class GenderChoices(models.TextChoices):
         MALE = "Male", "Male"
@@ -102,27 +105,21 @@ class User(AbstractUser,BaseModel):
         EMAIL_VERIFICATION = "email_verification", "Email Verification"
         PASSWORD_RESET = "password_reset", "Password Reset"
 
-    # Username is optional and can be NULL.
     username = models.CharField(
         max_length=150,
         unique=True,
         null=True,
-        blank=True,
+        blank=True
     )
 
-    email = models.EmailField(
-        unique=True,
-        blank=False,
-        null=False,
-    )
+    email = models.EmailField(unique=True)
 
-    # Profiles are configured dynamically in the database.
     profiles = models.ForeignKey(
         Profile,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="users",
+        related_name="users"
     )
 
     date_of_birth = models.DateField(null=True, blank=True)
@@ -131,272 +128,165 @@ class User(AbstractUser,BaseModel):
         max_length=30,
         choices=GenderChoices.choices,
         null=True,
-        blank=True,
+        blank=True
     )
 
     nationality = models.CharField(
         max_length=100,
         null=True,
-        blank=True,
+        blank=True
     )
 
     image = models.ImageField(
         upload_to="user_images/",
         null=True,
-        blank=True,
+        blank=True
     )
 
     blood_group = models.CharField(
         max_length=3,
         choices=BloodGroupChoices.choices,
         null=True,
-        blank=True,
+        blank=True
     )
 
     emergency_contact_name = models.CharField(
         max_length=100,
         null=True,
-        blank=True,
+        blank=True
     )
 
     emergency_contact_number = models.CharField(
         max_length=20,
         null=True,
-        blank=True,
+        blank=True
     )
 
     emergency_contact_relationship = models.CharField(
         max_length=50,
         null=True,
-        blank=True,
+        blank=True
     )
 
     status = models.CharField(
         max_length=10,
         choices=StatusChoices.choices,
-        default=StatusChoices.ACTIVE,
+        default=StatusChoices.ACTIVE
     )
-      
+
     country = models.CharField(
         max_length=100,
         null=True,
-        blank=True,
+        blank=True
     )
-    
 
-    # OTP and request-limit fields
     attempt = models.PositiveIntegerField(default=0)
 
     otp_window_started_at = models.DateTimeField(
         null=True,
-        blank=True,
+        blank=True
     )
 
     blocked_until = models.DateTimeField(
         null=True,
-        blank=True,
+        blank=True
     )
 
-    
-
-    otp = models.CharField(max_length=6, blank=True, default="")
+    otp = models.CharField(
+        max_length=6,
+        blank=True,
+        default=""
+    )
 
     otp_purpose = models.CharField(
         max_length=30,
         choices=OTPPurposeChoices.choices,
         blank=True,
-        default="",
+        default=""
     )
 
-    otp_expires_at = models.DateTimeField(null=True, blank=True)
-
-    @property
-    def phone(self):
-        if not self.pk:
-            return getattr(self, "_pending_phone", None)
-        contact = self.communications.filter(
-            kind=UsersCommunication.Kind.PHONE,
-            is_primary=True,
-        ).first()
-        return contact.value if contact else None
-
-    @phone.setter
-    def phone(self, value):
-        if not self.pk:
-            self._pending_phone = value
-            return
-        self._set_primary_phone(value)
-
-    def _set_primary_phone(self, value):
-        primary_contact = self.communications.filter(
-            kind=UsersCommunication.Kind.PHONE,
-            is_primary=True,
-        ).first()
-        if not value:
-            if primary_contact:
-                primary_contact.delete()
-            return
-        if primary_contact:
-            primary_contact.value = value
-            primary_contact.save(update_fields=["value"])
-        else:
-            UsersCommunication.objects.create(
-                user=self,
-                kind=UsersCommunication.Kind.PHONE,
-                value=value,
-                is_primary=True,
-            )
-
-    @property
-    def permanent_address(self):
-        if not self.pk:
-            return getattr(self, "_pending_permanent_address", None)
-        address = self.addresses.filter(is_primary=True).first()
-        return address.address if address else None
-
-    @permanent_address.setter
-    def permanent_address(self, value):
-        if not self.pk:
-            self._pending_permanent_address = value
-            return
-        address = self.addresses.filter(is_primary=True).first()
-        if not value:
-            if address:
-                address.delete()
-            return
-        if address:
-            address.address = value
-            address.save(update_fields=["address"])
-        else:
-            UserAddress.objects.create(
-                user=self,
-                address=value,
-                is_primary=True,
-            )
-
-    @property
-    def current_address(self):
-        if not self.pk:
-            return getattr(self, "_pending_current_address", None)
-        address = self.addresses.filter(is_primary=False).first()
-        return address.address if address else None
-
-    @current_address.setter
-    def current_address(self, value):
-        if not self.pk:
-            self._pending_current_address = value
-            return
-        address = self.addresses.filter(is_primary=False).first()
-        if not value:
-            if address:
-                address.delete()
-            return
-        if address:
-            address.address = value
-            address.save(update_fields=["address"])
-        else:
-            UserAddress.objects.create(
-                user=self,
-                address=value,
-                is_primary=False,
-            )
-
-    def save(self, *args, **kwargs):
-        sentinel = object()
-        pending_phone = self.__dict__.pop("_pending_phone", sentinel)
-        pending_permanent_address = self.__dict__.pop(
-            "_pending_permanent_address", sentinel
-        )
-        pending_current_address = self.__dict__.pop(
-            "_pending_current_address", sentinel
-        )
-        super().save(*args, **kwargs)
-        if pending_phone is not sentinel:
-            self.phone = pending_phone
-        if pending_permanent_address is not sentinel:
-            self.permanent_address = pending_permanent_address
-        if pending_current_address is not sentinel:
-            if (
-                pending_current_address
-                and pending_permanent_address is sentinel
-                and not self.addresses.filter(is_primary=True).exists()
-            ):
-                self.permanent_address = pending_current_address
-            else:
-                self.current_address = pending_current_address
+    otp_expires_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
 
     def __str__(self):
         return self.email or f"User {self.pk}"
 
 
 class UsersCommunication(models.Model):
-    class Kind(models.TextChoices):
-        EMAIL = "email", "Email"
-        PHONE = "phone", "Phone"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
-        related_name="communications",
+        related_name="communications"
     )
-    kind = models.CharField(max_length=10, choices=Kind.choices)
-    value = models.CharField(max_length=254)
+
+    email = models.EmailField(
+        null=True,
+        blank=True
+    )
+
+    phone = models.CharField(
+        max_length=20,
+        null=True,
+        blank=True
+    )
+
     is_primary = models.BooleanField(default=False)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["user", "kind"],
-                condition=Q(is_primary=True),
-                name="unique_primary_user_communication",
+                fields=["user"],
+                condition=Q(
+                    is_primary=True,
+                    email__isnull=False
+                ),
+                name="unique_primary_user_email"
             ),
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=Q(
+                    is_primary=True,
+                    phone__isnull=False
+                ),
+                name="unique_primary_user_phone"
+            )
         ]
 
-    def save(self, *args, **kwargs):
-        with transaction.atomic():
-            previous = None
-            if self.pk:
-                previous = UsersCommunication.objects.filter(
-                    pk=self.pk,
-                    kind=self.Kind.EMAIL,
-                    is_primary=True,
-                ).first()
-            if (
-                previous
-                and (
-                    self.kind != self.Kind.EMAIL
-                    or not self.is_primary
-                )
-            ):
-                raise ValidationError(
-                    "A user's primary email cannot be removed."
-                )
-            if self.is_primary:
-                UsersCommunication.objects.filter(
-                    user_id=self.user_id,
-                    kind=self.kind,
-                    is_primary=True,
-                ).exclude(pk=self.pk).update(is_primary=False)
-            super().save(*args, **kwargs)
-            if self.kind == self.Kind.EMAIL and self.is_primary:
-                User.objects.filter(pk=self.user_id).update(email=self.value)
-
-    def delete(self, *args, **kwargs):
-        if self.kind == self.Kind.EMAIL and self.is_primary:
-            raise ValidationError("A user's primary email cannot be removed.")
-        return super().delete(*args, **kwargs)
-
     def __str__(self):
-        return f"{self.kind}: {self.value}"
+        return self.email or self.phone or f"Communication {self.pk}"
 
 
 class UserAddress(models.Model):
+
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
-        related_name="addresses",
+        related_name="addresses"
     )
+
     address = models.TextField()
+
+    city = models.CharField(
+        max_length=100,
+        blank=True,
+        default=""
+    )
+
+    state = models.CharField(
+        max_length=100,
+        blank=True,
+        default=""
+    )
+
+    zip_code = models.CharField(
+        max_length=20,
+        blank=True,
+        default=""
+    )
+
     is_primary = models.BooleanField(default=False)
 
     class Meta:
@@ -404,44 +294,12 @@ class UserAddress(models.Model):
             models.UniqueConstraint(
                 fields=["user"],
                 condition=Q(is_primary=True),
-                name="unique_primary_user_address",
-            ),
+                name="unique_primary_user_address"
+            )
         ]
-
-    def save(self, *args, **kwargs):
-        with transaction.atomic():
-            if self.is_primary:
-                UserAddress.objects.filter(
-                    user_id=self.user_id,
-                    is_primary=True,
-                ).exclude(pk=self.pk).update(is_primary=False)
-            super().save(*args, **kwargs)
 
     def __str__(self):
         return self.address
-
-
-@receiver(post_save, sender=User)
-def ensure_primary_user_email(sender, instance, **kwargs):
-    if not instance.email:
-        return
-    primary_email = UsersCommunication.objects.filter(
-        user=instance,
-        kind=UsersCommunication.Kind.EMAIL,
-        is_primary=True,
-    ).first()
-    if primary_email:
-        UsersCommunication.objects.filter(pk=primary_email.pk).update(
-            value=instance.email
-        )
-    else:
-        UsersCommunication.objects.create(
-            user=instance,
-            kind=UsersCommunication.Kind.EMAIL,
-            value=instance.email,
-            is_primary=True,
-        )
-
 
 # Client Model
 

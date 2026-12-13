@@ -390,10 +390,16 @@ The local API base URL is:
     "addresses": [
         {
             "address": "Ambala City, Haryana",
+            "city": "Ambala",
+            "state": "Haryana",
+            "zip_code": "134003",
             "is_primary": true
         },
         {
             "address": "Mohali, Punjab",
+            "city": "Mohali",
+            "state": "Punjab",
+            "zip_code": "160055",
             "is_primary": false
         }
     ],

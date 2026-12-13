@@ -572,7 +572,7 @@ class UserDetailView(APIView):
         ):
             user = User.objects.filter(
                 pk=pk,
-                status="Active"
+                is_deleted=False
             ).first()
 
         # Other profiles can access only their own record
@@ -606,74 +606,169 @@ class UserDetailView(APIView):
         return self.update_user(request, pk, partial=False)
 
     # PATCH USER / SOFT DELETE
+    
+# PATCH USER / COMMUNICATION UPDATE / SOFT DELETE
     def patch(self, request, pk):
 
         action = str(
             request.data.get("action", "")
         ).strip().lower()
 
-        if action != "delete":
-            return Response(
-                {
-                    "message": "Invalid action. Please provide action: delete."
-                },
-                status=status.HTTP_400_BAD_REQUEST
+        # OPTION 1: SOFT DELETE
+        if action == "delete":
+
+            profile = getattr(request.user, "profiles", None)
+
+            if profile is None:
+                return Response(
+                    {"message": "User profile not found."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+            user_role = profile.name.strip().lower()
+
+            if user_role not in ["superadmin", "admin"]:
+                return Response(
+                    {
+                        "message": (
+                            "You do not have permission to delete users. "
+                            "Only superadmin and admin can delete users."
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+            user = self.get_object(pk, allow_admin=True)
+
+            user.status = "Inactive"
+            user.updated_by = request.user
+
+            user.save(
+                update_fields=["status", "updated_by", "updated_at"]
             )
 
-        profile = getattr(request.user, "profiles", None)
-
-        if profile is None:
             return Response(
-                {"message": "User profile not found."},
-                status=status.HTTP_403_FORBIDDEN
+                {"message": "User deleted successfully."},
+                status=status.HTTP_200_OK
             )
 
-        user_role = profile.name.strip().lower()
+        # OPTION 2: COMMUNICATION UPDATE
+        if "communications" in request.data:
 
-        # Only superadmin and admin can delete users
-        if user_role not in ["superadmin", "admin"]:
-            return Response(
-                {
-                    "message": "You do not have permission to delete users. Only superadmin and admin can delete users."
-                },
-                status=status.HTTP_403_FORBIDDEN
+            # Allow only the communications field in this PATCH operation.
+            if set(request.data.keys()) != {"communications"}:
+                return Response(
+                    {
+                        "message": (
+                            "For communication updates, provide only "
+                            "the communications field."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            user = self.get_object(pk)
+
+            serializer = UserSerializer(
+                user,
+                data=request.data,
+                partial=True,
+                context={"request": request}
             )
 
-        # Get user for deletion
-        user = self.get_object(pk, allow_admin=True)
+            serializer.is_valid(raise_exception=True)
 
-        # Soft delete user
-        user.status = "Inactive"
-        user.updated_by = request.user
+            serializer.save(updated_by=request.user)
 
-        user.save(
-            update_fields=["status", "updated_by", "updated_at"]
-        )
+            return Response(
+                serializer.data,
+                status=status.HTTP_200_OK
+            )
 
+        # INVALID PATCH REQUEST
         return Response(
-            {"message": "User deleted successfully."},
-            status=status.HTTP_200_OK
+            {
+                "message": (
+                    "Invalid action. Provide action: delete, "
+                    "or send communications for communication updates."
+                )
+            },
+            status=status.HTTP_400_BAD_REQUEST
         )
+
 
     # COMMON UPDATE METHOD
-    def update_user(self, request, pk, partial):
+    
+def update_user(self, request, pk, partial):
 
-        user = self.get_object(pk)
+    profile = getattr(request.user, "profiles", None)
+    user_role = profile.name.strip().lower() if profile else ""
 
-        serializer = UserSerializer(
-            user,
-            data=request.data,
-            partial=partial,
-        )
+    # Get the user
+    user = User.objects.filter(
+        pk=pk,
+        status="Active"
+    ).first()
 
-        serializer.is_valid(raise_exception=True)
+    if user is None:
+        raise NotFound("User not found.")
 
-        serializer.save(updated_by=request.user)
+    # SUPERADMIN can update all fields
+    if user_role == "superadmin":
+        pass
 
-        return Response(
-            serializer.data,
-            status=status.HTTP_200_OK
-        )
+    # ADMIN permissions
+    elif user_role == "admin":
+
+        is_own_user = user.id == request.user.id
+        is_created_by_admin = user.created_by_id == request.user.id
+
+        creator_role = ""
+
+        if user.created_by and user.created_by.profiles:
+            creator_role = user.created_by.profiles.name.strip().lower()
+
+        # Admin can update only status of Superadmin-created users
+        if creator_role == "superadmin":
+
+            if set(request.data.keys()) != {"status"}:
+                return Response(
+                    {
+                        "message": "Admin can update only the status of users created by Superadmin."
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        # Admin can fully update own-created users or own account
+        elif not is_own_user and not is_created_by_admin:
+            return Response(
+                {"message": "You do not have permission to update this user."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+    # Other roles can update only themselves
+    else:
+        if user.id != request.user.id:
+            return Response(
+                {"message": "You do not have permission to update this user."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+    serializer = UserSerializer(
+        user,
+        data=request.data,
+        partial=partial,
+        context={"request": request}
+    )
+
+    serializer.is_valid(raise_exception=True)
+
+    serializer.save(updated_by=request.user)
+
+    return Response(
+        serializer.data,
+        status=status.HTTP_200_OK
+    )
 
 
 class UserRestoreView(APIView):
@@ -4207,6 +4302,9 @@ class ProjectSubTaskDetailAPIView(APIView):
         )
 
 
+
+
+
 class CommonBulkAPIView(APIView):
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated]
@@ -4216,73 +4314,45 @@ class CommonBulkAPIView(APIView):
             "model": User,
             "serializer": UserSerializer,
             "update_fields": {
-                "username",
-                "first_name",
-                "last_name",
-                "email",
-                "profile",
-                "profile_id",
-                "profiles",
-                "date_of_birth",
-                "gender",
-                "nationality",
-                "blood_group",
-                "communications",
-                "addresses",
-                "phone",
-                "permanent_address",
-                "country",
-                "current_address",
-                "emergency_contact_name",
-                "emergency_contact_number",
-                "emergency_contact_relationship",
-                "status",
+                "username", "first_name", "last_name", "email",
+                "profile", "profile_id", "profiles",
+                "date_of_birth", "gender", "nationality", "blood_group",
+                "communications", "addresses", "phone",
+                "permanent_address", "country", "current_address",
+                "emergency_contact_name", "emergency_contact_number",
+                "emergency_contact_relationship", "status",
             },
         },
         "projects": {
             "model": Project,
             "serializer": ProjectSerializer,
             "update_fields": {
-                "title",
-                "description",
-                "type",
-                "date_of_completion",
-                "status",
-                "client",
-                "manager",
+                "title", "description", "type",
+                "date_of_completion", "status", "client", "manager",
             },
         },
         "tasks": {
             "model": ProjectTask,
             "serializer": ProjectTaskSerializer,
             "update_fields": {
-                "title",
-                "project",
-                "assigned_to",
-                "start_date",
-                "completion_date",
-                "deadline_date",
-                "status",
+                "title", "project", "assigned_to",
+                "start_date", "completion_date",
+                "deadline_date", "status",
             },
         },
         "comments": {
             "model": ProjectTaskcomment,
             "serializer": ProjectTaskCommentSerializer,
             "update_fields": {
-                "comment",
-                "project_task",
-                "project",
+                "comment", "project_task", "project",
             },
         },
         "subtasks": {
             "model": ProjectSubTask,
             "serializer": ProjectSubTaskSerializer,
             "update_fields": {
-                "title",
-                "description",
-                "project_task",
-                "assigned_to",
-                "status",
+                "title", "description", "project_task",
+                "assigned_to", "status",
             },
         },
     }
@@ -4292,50 +4362,124 @@ class CommonBulkAPIView(APIView):
         profile = getattr(request.user, "profiles", None)
         return profile.name.strip().lower() if profile else ""
 
+    @staticmethod
+    def get_creator_role(record):
+        creator = getattr(record, "created_by", None)
+
+        if not creator:
+            return ""
+
+        profile = getattr(creator, "profiles", None)
+        return profile.name.strip().lower() if profile else ""
+
+    @staticmethod
+    def has_field(model, field_name):
+        return any(
+            field.name == field_name
+            for field in model._meta.fields
+        )
+
     def get_queryset(self, request, model_key, role, action):
+
         queryset = self.MODEL_CONFIG[model_key]["model"].objects.all()
 
+        # USERS
         if model_key == "users":
-            queryset = queryset.filter(status="Active")
-            if action == "delete" and role in ["superadmin", "admin"]:
-                return queryset
-            if role == "superadmin":
-                return queryset
-            return queryset.filter(pk=request.user.pk)
 
-        if model_key == "projects":
-            return queryset.filter(is_deleted=False)
-
-        if model_key == "tasks":
             queryset = queryset.filter(is_deleted=False)
-            if not role:
-                return queryset.none()
-            if role not in ["superadmin", "admin", "manager", "teamleader"]:
-                queryset = queryset.filter(assigned_to=request.user)
-            return queryset
 
-        if model_key == "comments":
-            return queryset.filter(commented_by=request.user)
-
-        if model_key == "subtasks":
-            queryset = queryset.filter(is_deleted=False)
             if role in ["superadmin", "admin"]:
                 return queryset
-            if role == "manager" and action == "delete":
+
+            return queryset.filter(pk=request.user.pk)
+
+        # PROJECTS
+        if model_key == "projects":
+
+            queryset = queryset.filter(is_deleted=False)
+
+            if role in ["superadmin", "admin"]:
+                return queryset
+
+            if role == "manager":
+                return queryset.filter(manager=request.user)
+
+            if role == "teamleader":
+                return queryset.filter(
+                    project_mappings__assign_to=request.user
+                ).distinct()
+
+            if role == "developer":
+                return queryset.filter(
+                    project_mappings__developers=request.user
+                ).distinct()
+
+            return queryset.none()
+
+        # TASKS
+        if model_key == "tasks":
+
+            queryset = queryset.filter(is_deleted=False)
+
+            if role in ["superadmin", "admin"]:
+                return queryset
+
+            if role == "manager":
+                return queryset.filter(
+                    project__manager=request.user
+                )
+
+            if role == "teamleader":
+                return queryset.filter(
+                    project__project_mappings__assign_to=request.user
+                ).distinct()
+
+            if role == "developer":
+                return queryset.filter(assigned_to=request.user)
+
+            return queryset.none()
+
+        # COMMENTS
+        if model_key == "comments":
+
+            if role == "superadmin":
+                return queryset
+
+            return queryset.filter(commented_by=request.user)
+
+        # SUBTASKS
+        if model_key == "subtasks":
+
+            queryset = queryset.filter(is_deleted=False)
+
+            if role in ["superadmin", "admin"]:
+                return queryset
+
+            # Manager can access subtasks of their own projects
+            if role == "manager":
                 return queryset.filter(
                     project_task__project__manager=request.user
-                )
+                ).distinct()
+
             if role == "teamleader":
                 return queryset.filter(
                     project_task__project__project_mappings__assign_to=request.user
                 ).distinct()
+
+            if role == "developer":
+                return queryset.filter(
+                    assigned_to=request.user
+                )
+
             return queryset.none()
 
         return queryset.none()
 
     @staticmethod
     def validate_ids(data):
+
         ids = data.get("ids")
+
         if not isinstance(ids, list) or not ids:
             return None, Response(
                 {"message": "Please provide a non-empty list of IDs."},
@@ -4343,7 +4487,9 @@ class CommonBulkAPIView(APIView):
             )
 
         parsed_ids = []
+
         for value in ids:
+
             if (
                 isinstance(value, bool)
                 or not str(value).isdigit()
@@ -4353,6 +4499,7 @@ class CommonBulkAPIView(APIView):
                     {"message": "Please provide valid positive numeric IDs."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+
             parsed_ids.append(int(value))
 
         if len(set(parsed_ids)) != len(parsed_ids):
@@ -4364,69 +4511,262 @@ class CommonBulkAPIView(APIView):
         return parsed_ids, None
 
     def get_records(self, request, model_key, role, action, ids):
-        queryset = self.get_queryset(request, model_key, role, action)
+
+        queryset = self.get_queryset(
+            request, model_key, role, action
+        )
+
         records = list(queryset.filter(pk__in=ids))
+
         if len(records) != len(ids):
             return None, Response(
                 {
                     "message": (
-                        "Some records do not exist, are inactive or deleted, "
+                        "Some records do not exist, are deleted, "
                         "or are not accessible to you."
                     )
                 },
                 status=status.HTTP_404_NOT_FOUND,
             )
+
         return records, None
+
+    def check_update_permission(
+        self, request, model_key, role, records, update_fields
+    ):
+
+        # USER PERMISSIONS
+        if model_key == "users" and role == "admin":
+
+            for user in records:
+
+                creator_role = self.get_creator_role(user)
+
+                is_own_user = user.pk == request.user.pk
+                is_created_by_admin = (
+                    user.created_by_id == request.user.pk
+                )
+
+                if creator_role == "superadmin":
+
+                    if update_fields != {"status"}:
+                        return Response(
+                            {
+                                "message": (
+                                    "Admin can update only the status "
+                                    "of users created by Superadmin."
+                                )
+                            },
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
+
+                elif not is_own_user and not is_created_by_admin:
+
+                    return Response(
+                        {
+                            "message": (
+                                "You do not have permission to update this user."
+                            )
+                        },
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+
+        # PROJECT PERMISSIONS
+        if model_key == "projects":
+
+            if role == "admin":
+
+                for project in records:
+
+                    permission_error = check_project_admin_access(
+                        request, project, "update"
+                    )
+
+                    if permission_error:
+                        return permission_error
+
+            elif role == "teamleader":
+
+                allowed_fields = {"status", "description"}
+
+                if not update_fields.issubset(allowed_fields):
+                    return Response(
+                        {
+                            "message": (
+                                "Teamleaders can update only project "
+                                "status and description."
+                            )
+                        },
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+
+            elif role == "developer":
+
+                if update_fields != {"status"}:
+                    return Response(
+                        {
+                            "message": (
+                                "Developers can update only project status."
+                            )
+                        },
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+
+            elif role not in ["superadmin", "manager"]:
+                return Response(
+                    {"message": "You do not have permission to update projects."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        # TASK PERMISSIONS
+        if model_key == "tasks":
+
+            if role == "developer" and update_fields != {"status"}:
+                return Response(
+                    {
+                        "message": (
+                            "Developers can update only task status."
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if role == "admin":
+
+                for task in records:
+
+                    if self.get_creator_role(task) == "superadmin":
+                        return Response(
+                            {
+                                "message": (
+                                    "Admin cannot update tasks created "
+                                    "by Superadmin."
+                                )
+                            },
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
+
+        # COMMENT PERMISSIONS
+        if model_key == "comments":
+
+            if role not in [
+                "superadmin", "admin", "manager", "teamleader", "client"
+            ]:
+                return Response(
+                    {"message": "You do not have permission to update comments."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        # SUBTASK PERMISSIONS
+        if model_key == "subtasks":
+
+            if role == "developer":
+
+                if update_fields != {"status"}:
+                    return Response(
+                        {
+                            "message": (
+                                "Developers can update only subtask status."
+                            )
+                        },
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+
+            elif role not in [
+                "superadmin", "admin", "manager", "teamleader"
+            ]:
+                return Response(
+                    {"message": "You do not have permission to update subtasks."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            # Admin cannot update subtasks created by Superadmin
+            if role == "admin":
+
+                for subtask in records:
+
+                    if self.get_creator_role(subtask) == "superadmin":
+                        return Response(
+                            {
+                                "message": (
+                                    "Admin cannot update subtasks created "
+                                    "by Superadmin."
+                                )
+                            },
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
+
+        return None
 
     @staticmethod
     def role_error(model_key, role, action):
-        if model_key == "subtasks":
+
+        if model_key == "projects":
+
             if action == "update" and role not in [
-                "superadmin",
-                "admin",
-                "teamleader",
+                "superadmin", "admin", "manager",
+                "teamleader", "developer"
             ]:
                 return Response(
-                    {
-                        "message": (
-                            "you dont have permission to update subtasks."
-                        )
-                    },
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-            if action == "delete" and role not in [
-                "superadmin",
-                "admin",
-                "manager",
-                "teamleader",
-            ]:
-                return Response(
-                    {
-                        "message": (
-                            "You do not have permission to delete subtasks."
-                        )
-                    },
+                    {"message": "You do not have permission to update projects."},
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
-        if action == "delete" and model_key in ["users", "projects", "tasks"]:
-            if role not in ["superadmin", "admin"]:
+            if action == "delete" and role not in [
+                "superadmin", "admin"
+            ]:
                 return Response(
-                    {
-                        "message": (
-                            "you dont have permission to delete these records."
-                        )
-                    },
+                    {"message": "You do not have permission to delete projects."},
                     status=status.HTTP_403_FORBIDDEN,
                 )
-        if model_key == "tasks" and not role:
-            return Response(
-                {"message": "User profile not found."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+
+        if model_key == "tasks":
+
+            if action == "delete" and role not in [
+                "superadmin", "admin"
+            ]:
+                return Response(
+                    {"message": "You do not have permission to delete tasks."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if not role:
+                return Response(
+                    {"message": "User profile not found."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        if model_key == "subtasks":
+
+            if action == "update" and role not in [
+                "superadmin", "admin", "manager",
+                "teamleader", "developer"
+            ]:
+                return Response(
+                    {"message": "You do not have permission to update subtasks."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if action == "delete" and role not in [
+                "superadmin", "admin", "manager", "teamleader"
+            ]:
+                return Response(
+                    {"message": "You do not have permission to delete subtasks."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        if model_key == "users" and action == "delete":
+
+            if role not in ["superadmin", "admin"]:
+                return Response(
+                    {"message": "You do not have permission to delete users."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
         return None
 
     def post(self, request):
+
         if not hasattr(request.data, "get"):
             return Response(
                 {"message": "Request body must be an object."},
@@ -4435,8 +4775,10 @@ class CommonBulkAPIView(APIView):
 
         if "updates" in request.data:
             return self.bulk_update(request)
+
         if "ids" in request.data:
             return self.bulk_delete(request)
+
         return Response(
             {
                 "message": (
@@ -4448,30 +4790,24 @@ class CommonBulkAPIView(APIView):
         )
 
     def bulk_update(self, request):
-        if not hasattr(request.data, "get"):
-            return Response(
-                {"message": "Request body must be an object."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
 
         model_key = request.data.get("model")
+
         if not isinstance(model_key, str) or not model_key.strip():
             return Response(
                 {"message": "Please provide a valid model name."},
-                status=status.HTTP_400_BAD_REQUEST
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
         model_key = model_key.strip().lower()
-
         config = self.MODEL_CONFIG.get(model_key)
 
         if config is None:
             return Response(
                 {"message": "Invalid model name."},
-                status=status.HTTP_400_BAD_REQUEST
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        #  Check user role permission
         role = self.get_role(request)
 
         permission_error = self.role_error(
@@ -4482,46 +4818,55 @@ class CommonBulkAPIView(APIView):
             return permission_error
 
         updates_data = request.data.get("updates")
+
         if isinstance(updates_data, list):
-            if len(updates_data) != 1 or not isinstance(
-                updates_data[0],
-                dict,
+
+            if (
+                len(updates_data) != 1
+                or not isinstance(updates_data[0], dict)
             ):
                 return Response(
                     {
                         "message": (
-                            "Provide exactly one update object in the "
-                            "'updates' list."
+                            "Provide exactly one update object "
+                            "in the 'updates' list."
                         )
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+
             update_item = updates_data[0]
             ids_data = {"ids": update_item.get("ids")}
+
             updates = {
                 field: value
                 for field, value in update_item.items()
                 if field != "ids"
             }
+
         else:
             ids_data = request.data
             updates = updates_data
 
         ids, error = self.validate_ids(ids_data)
+
         if error:
             return error
 
-        if not isinstance(updates, dict) or len(updates) != 1:
+        if not isinstance(updates, dict) or not updates:
             return Response(
                 {
                     "message": (
-                        "Provide exactly one field in the 'updates' object."
+                        "Provide at least one field in the 'updates' object."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        invalid_fields = set(updates) - config["update_fields"]
+        update_fields = set(updates.keys())
+
+        invalid_fields = update_fields - config["update_fields"]
+
         if invalid_fields:
             return Response(
                 {
@@ -4531,69 +4876,106 @@ class CommonBulkAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        field_name, field_value = next(iter(updates.items()))
-        model_field = next(
-            (
-                field
-                for field in config["model"]._meta.fields
-                if field.name == field_name or field.attname == field_name
-            ),
-            None,
-        )
-        if (
-            model_field
-            and model_field.unique
-            and field_value is not None
-            and len(ids) > 1
-        ):
+        # Teamleader and Developer can update multiple permitted fields.
+        # Other roles retain the original one-field restriction.
+        if role not in ["teamleader", "developer"] and len(updates) != 1:
             return Response(
                 {
                     "message": (
-                        f"Field '{field_name}' must be unique; its shared "
-                        "value cannot be applied to multiple records."
-                    ),
-                    "field": field_name,
+                        "Provide exactly one field in the 'updates' object."
+                    )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        for field_name, field_value in updates.items():
+
+            model_field = next(
+                (
+                    field
+                    for field in config["model"]._meta.fields
+                    if field.name == field_name
+                    or field.attname == field_name
+                ),
+                None,
+            )
+
+            if (
+                model_field
+                and model_field.unique
+                and field_value is not None
+                and len(ids) > 1
+            ):
+                return Response(
+                    {
+                        "message": (
+                            f"Field '{field_name}' must be unique; its shared "
+                            "value cannot be applied to multiple records."
+                        ),
+                        "field": field_name,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         records, error = self.get_records(
             request, model_key, role, "update", ids
         )
+
         if error:
             return error
 
+        permission_error = self.check_update_permission(
+            request, model_key, role, records, update_fields
+        )
+
+        if permission_error:
+            return permission_error
+
         serializers = []
         validation_errors = {}
+
         try:
+
             with transaction.atomic():
+
                 for record in records:
+
                     item_serializer = config["serializer"](
                         record,
                         data=updates,
                         partial=True,
                         context={"request": request},
                     )
+
                     if not item_serializer.is_valid():
                         validation_errors[str(record.pk)] = (
                             item_serializer.errors
                         )
+
                     serializers.append(item_serializer)
 
                 if validation_errors:
+
                     transaction.set_rollback(True)
+
                 else:
+
                     for item_serializer in serializers:
+
                         if model_key == "comments":
                             item_serializer.save()
                         else:
-                            item_serializer.save(updated_by=request.user)
+                            item_serializer.save(
+                                updated_by=request.user
+                            )
+
         except IntegrityError:
+
             return Response(
                 {
                     "message": (
-                        "Bulk update violates a database uniqueness or "
-                        "integrity constraint."
+                        "Bulk update violates a database uniqueness "
+                        "or integrity constraint."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
@@ -4618,23 +5000,19 @@ class CommonBulkAPIView(APIView):
             status=status.HTTP_200_OK,
         )
 
-
     def bulk_delete(self, request):
-        if not hasattr(request.data, "get"):
-            return Response(
-                {"message": "Request body must be an object."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
 
         model_key = request.data.get("model")
+
         if not isinstance(model_key, str) or not model_key.strip():
             return Response(
                 {"message": "Please provide a valid model name."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        model_key = model_key.strip().lower()
 
+        model_key = model_key.strip().lower()
         config = self.MODEL_CONFIG.get(model_key)
+
         if config is None:
             return Response(
                 {"message": "Invalid model name."},
@@ -4642,129 +5020,120 @@ class CommonBulkAPIView(APIView):
             )
 
         role = self.get_role(request)
-        permission_error = self.role_error(model_key, role, "delete")
+
+        permission_error = self.role_error(
+            model_key, role, "delete"
+        )
+
         if permission_error:
             return permission_error
 
         ids, error = self.validate_ids(request.data)
+
         if error:
             return error
 
         records, error = self.get_records(
             request, model_key, role, "delete", ids
         )
+
         if error:
             return error
 
+        # USER DELETE PERMISSIONS
         if model_key == "users" and role == "admin":
+
             for user in records:
-                creator_profile = (
-                    getattr(user.created_by, "profiles", None)
-                    if user.created_by_id
-                    else None
-                )
-                if creator_profile is None:
+
+                if self.get_creator_role(user) == "superadmin":
                     return Response(
                         {
-                            "error": (
-                                "you dont have permission to delete this user"
-                            )
-                        },
-                        status=status.HTTP_403_FORBIDDEN,
-                    )
-                if creator_profile.name.strip().lower() == "superadmin":
-                    return Response(
-                        {
-                            "error": (
-                                "you dont have permission to delete this user"
+                            "message": (
+                                "You do not have permission to delete users "
+                                "created by Superadmin."
                             )
                         },
                         status=status.HTTP_403_FORBIDDEN,
                     )
 
-        if model_key == "projects" and role == "admin":
-            for project in records:
-                creator_profile = (
-                    getattr(project.created_by, "profiles", None)
-                    if project.created_by_id
-                    else None
-                )
-                if creator_profile is None:
+                if user.created_by_id != request.user.pk:
                     return Response(
                         {
-                            "error": (
-                                "Admins cannot delete a project when its "
-                                "creator is not recorded."
+                            "message": (
+                                "Admin can delete only users created by themselves."
                             )
                         },
                         status=status.HTTP_403_FORBIDDEN,
                     )
+
+        # PROJECT DELETE PERMISSIONS
+        if model_key == "projects" and role == "admin":
+
+            for project in records:
+
                 permission_error = check_project_admin_access(
-                    request,
-                    project,
-                    "delete",
+                    request, project, "delete"
                 )
+
                 if permission_error:
                     return permission_error
 
-        if model_key in ["tasks", "subtasks"] and role == "admin":
-            record_name = "task" if model_key == "tasks" else "subtask"
-            for record in records:
-                creator_profile = (
-                    getattr(record.created_by, "profiles", None)
-                    if record.created_by_id
-                    else None
-                )
-                if creator_profile is None:
+        # TASK DELETE PERMISSIONS
+        if model_key == "tasks" and role == "admin":
+
+            for task in records:
+
+                if self.get_creator_role(task) == "superadmin":
                     return Response(
                         {
-                            "error": (
-                                f"Admins cannot delete a {record_name} when "
-                                "its creator is not recorded."
+                            "message": (
+                                "Admin cannot delete tasks created by Superadmin."
                             )
                         },
                         status=status.HTTP_403_FORBIDDEN,
                     )
-                if creator_profile.name.strip().lower() == "superadmin":
+
+        # SUBTASK DELETE PERMISSIONS
+        if model_key == "subtasks" and role == "admin":
+
+            for subtask in records:
+
+                if self.get_creator_role(subtask) == "superadmin":
                     return Response(
                         {
-                            "error": (
-                                f"Admins cannot delete a {record_name} "
-                                "created by superadmin."
+                            "message": (
+                                "Admin cannot delete subtasks created by Superadmin."
                             )
                         },
                         status=status.HTTP_403_FORBIDDEN,
                     )
 
         with transaction.atomic():
+
             if model_key == "comments":
+
                 for record in records:
                     record.delete()
-            elif model_key == "subtasks":
-                config["model"].objects.filter(pk__in=ids).update(
-                    is_deleted=True,
-                    updated_by=request.user,
-                    updated_at=timezone.now(),
-                )
+
             else:
-                delete_field = (
-                    "status" if model_key == "users" else "is_deleted"
-                )
-                delete_value = "Inactive" if model_key == "users" else True
+
                 updates = {
-                    delete_field: delete_value,
+                    "is_deleted": True,
                     "updated_at": timezone.now(),
                 }
-                if any(
-                    field.name == "updated_by"
-                    for field in config["model"]._meta.fields
-                ):
+
+                if self.has_field(config["model"], "updated_by"):
                     updates["updated_by_id"] = request.user.pk
-                config["model"].objects.filter(pk__in=ids).update(**updates)
+
+                config["model"].objects.filter(pk__in=ids).update(
+                    **updates
+                )
 
         return Response(
             {
-                "message": f"{config['model'].__name__} records deleted successfully.",
+                "message": (
+                    f"{config['model'].__name__} records deleted successfully."
+                ),
                 "deleted_count": len(records),
             },
             status=status.HTTP_200_OK,

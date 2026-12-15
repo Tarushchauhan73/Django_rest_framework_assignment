@@ -372,6 +372,8 @@ class UserSerializer(serializers.ModelSerializer):
     first_name = StrictStringField(required=False)
     last_name = StrictStringField(required=False)
 
+    
+
     phone = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -392,12 +394,12 @@ class UserSerializer(serializers.ModelSerializer):
 
     communications = UsersCommunicationSerializer(
         many=True,
-        required=False
+        required=True
     )
 
     addresses = UserAddressSerializer(
         many=True,
-        required=False
+        required=True
     )
 
     created_by = AssignedUserDetailsSerializer(read_only=True)
@@ -481,6 +483,9 @@ class UserSerializer(serializers.ModelSerializer):
         if self.instance:
             self.fields["email"].required = False
             self.fields["profile_id"].required = False
+            self.fields["username"].required = False
+            self.fields["communications"].required = False
+            self.fields["addresses"].required = False
 
     # PROFILE OUTPUT
 
@@ -540,6 +545,10 @@ class UserSerializer(serializers.ModelSerializer):
             )
 
         return value
+
+    
+
+       
 
     # USERNAME VALIDATION
 
@@ -607,6 +616,29 @@ class UserSerializer(serializers.ModelSerializer):
         return profile
 
     # MAIN VALIDATION
+    def validate(self, attrs):
+
+    # Required only during POST
+        if self.instance is None:
+
+            if not attrs.get("username"):
+                raise serializers.ValidationError({
+                    "username": "This field is required."
+                })
+
+            if not attrs.get("communications"):
+                raise serializers.ValidationError({
+                    "communications": "At least one communication is required."
+                })
+
+            if not attrs.get("addresses"):
+                raise serializers.ValidationError({
+                    "addresses": "At least one address is required."
+                })
+
+        # Keep your remaining existing validation code here
+
+        return attrs
 
     
     def validate(self, attrs):
@@ -649,6 +681,8 @@ class UserSerializer(serializers.ModelSerializer):
                     )
                 })
 
+    
+            
             # GET EXISTING EMAIL AND PHONE IF NOT PROVIDED
 
             if existing_record:
@@ -1186,53 +1220,58 @@ class UserSerializer(serializers.ModelSerializer):
 
     def _save_communications(self, user, communications):
 
-        # Save primary records first, then secondary records.
-
-        communications = sorted(
-            communications,
-            key=lambda item: not item.get("is_primary", False)
-        )
-
-        for data in communications:
-            self._save_communication(user, data)
-
-        self._sync_primary_email(user)
-
-    def _save_communication(self, user, data):
-
-        contact_id = data.get("id")
-
-        email = data.get("email")
-        phone = data.get("phone")
-
-        is_primary = data.get("is_primary", False)
-
-        if contact_id:
-
-            contact = UsersCommunication.objects.get(
-                pk=contact_id,
-                user=user
+            communications = sorted(
+                communications,
+                key=lambda item: not item.get("is_primary", False)
             )
 
-            if "email" in data:
-                contact.email = email
+            for data in communications:
 
-            if "phone" in data:
-                contact.phone = phone
+                contact_id = data.get("id")
+                email = data.get("email")
+                phone = data.get("phone")
+                is_primary = data.get("is_primary", False)
 
-            if "is_primary" in data:
-                contact.is_primary = is_primary
+                if contact_id:
 
-            contact.save()
+                    contact = UsersCommunication.objects.get(
+                        pk=contact_id,
+                        user=user
+                    )
 
-        else:
+                    was_primary = contact.is_primary
 
-            UsersCommunication.objects.create(
-                user=user,
-                email=email,
-                phone=phone,
-                is_primary=is_primary
-            )
+                    if "email" in data:
+                        contact.email = email
+
+                    if "phone" in data:
+                        contact.phone = phone
+
+                    if "is_primary" in data:
+                        contact.is_primary = is_primary
+
+                    contact.save()
+
+                    # Generate password when secondary email becomes primary
+                    if (
+                        not was_primary
+                        and contact.is_primary
+                        and contact.email
+                    ):
+                        password = contact.email.split("@")[0] + "@123"
+                        user.set_password(password)
+                        user.save(update_fields=["password"])
+
+                else:
+
+                    UsersCommunication.objects.create(
+                        user=user,
+                        email=email,
+                        phone=phone,
+                        is_primary=is_primary
+                    )
+
+            self._sync_primary_email(user)
 
     # SAVE ADDRESSES
 
@@ -1512,6 +1551,29 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
                     "completion_date": "Completion date cannot be before the start date."
                 })
 
+        # DUPLICATE TASK VALIDATION
+
+        if title and project and assigned_to:
+
+            existing_task = ProjectTask.objects.filter(
+                title__iexact=title.strip(),
+                project=project,
+                assigned_to=assigned_to
+            )
+
+            if self.instance:
+                existing_task = existing_task.exclude(
+                    id=self.instance.id
+                )
+
+            if existing_task.exists():
+                raise serializers.ValidationError({
+                    "title": (
+                        "This task is already created for this developer "
+                        "in this project."
+                    )
+                })
+
         # TEAM LEADER VALIDATION
         if role == "teamleader":
 
@@ -1558,16 +1620,34 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
                 })
 
         return attrs
+    
     def to_representation(self, instance):
 
         data = super().to_representation(instance)
 
+        # Add email to user details
+        user_fields = [
+            "assigned_to",
+            "assigned_by",
+            "created_by",
+            "updated_by"
+        ]
+
+        for field in user_fields:
+
+            user = getattr(instance, field, None)
+
+            if user and data.get(field):
+                data[field]["email"] = user.email
+
+        # Custom status representation
         data["status"] = {
             "id": instance.status.id,
             "name": instance.status.name
         }
 
         return data
+
 
     class Meta:
         model = ProjectTask
@@ -2491,6 +2571,7 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
         return attrs
 
 
+
 class ProjectSubTaskSerializer(serializers.ModelSerializer):
 
     # Accept IDs in POST, return complete details in response
@@ -2502,7 +2583,8 @@ class ProjectSubTaskSerializer(serializers.ModelSerializer):
         queryset=User.objects.filter(
             profiles__name__iexact="developer",
             status="Active"
-        )
+        ),
+        allow_null=True
     )
 
     status = serializers.PrimaryKeyRelatedField(
@@ -2540,15 +2622,21 @@ class ProjectSubTaskSerializer(serializers.ModelSerializer):
             "updated_at"
         ]
 
-    
     def validate(self, attrs):
 
-        request = self.context["request"]
+        request = self.context.get("request")
+
+        if not request:
+            raise serializers.ValidationError(
+                "Request context is missing."
+            )
+
         user = request.user
 
         profile = getattr(user, "profiles", None)
-        role = profile.name.lower() if profile else ""
+        role = profile.name.strip().lower() if profile else ""
 
+        # GET VALUES FOR POST, PUT AND PATCH
         project_task = attrs.get(
             "project_task",
             self.instance.project_task if self.instance else None
@@ -2569,47 +2657,93 @@ class ProjectSubTaskSerializer(serializers.ModelSerializer):
                 "project_task": "Project task is required."
             })
 
-        if role == "teamleader":
+        project = project_task.project
 
-            # Team leader must be assigned to this project
-            if not ProjectMapping.objects.filter(
-                project=project_task.project,
-                assign_to=user
-            ).exists():
+        # MANAGER VALIDATION
+        if role == "manager":
+
+            if project.manager_id != user.id:
                 raise serializers.ValidationError({
-                    "project_task": "You are not assigned to this project."
+                    "project_task": (
+                        "You can create and manage subtasks only "
+                        "in your own projects."
+                    )
                 })
 
             # Developer must belong to this project
             if assigned_to and not ProjectMapping.objects.filter(
-                project=project_task.project,
+                project=project,
                 developers=assigned_to
             ).exists():
                 raise serializers.ValidationError({
-                    "assigned_to": "This developer is not assigned to this project."
+                    "assigned_to": (
+                        "This developer is not assigned to this project."
+                    )
                 })
 
+        # TEAM LEADER VALIDATION
+        elif role == "teamleader":
+
+            # Team Leader must be assigned to this project
+            mapping = ProjectMapping.objects.filter(
+                project=project,
+                assign_to=user
+            ).first()
+
+            if not mapping:
+                raise serializers.ValidationError({
+                    "project_task": (
+                        "You are not assigned to this project."
+                    )
+                })
+
+            # Developer must belong to this Team Leader's mapping
+            if assigned_to and not mapping.developers.filter(
+                id=assigned_to.id
+            ).exists():
+                raise serializers.ValidationError({
+                    "assigned_to": (
+                        "This developer is not assigned to you "
+                        "for this project."
+                    )
+                })
+
+        # ADMIN AND SUPERADMIN
         elif role not in ["admin", "superadmin"]:
+
             raise serializers.ValidationError({
                 "message": "You do not have permission to create subtasks."
             })
 
+        # PREVENT SELF ASSIGNMENT
         if assigned_to and assigned_to.id == user.id:
             raise serializers.ValidationError({
                 "assigned_to": "You cannot assign a subtask to yourself."
             })
 
-        # Prevent duplicate subtask assignments
-        if ProjectSubTask.objects.filter(
-            title__iexact=title,
-            project_task=project_task,
-            assigned_to=assigned_to
-        ).exclude(
-            id=self.instance.id if self.instance else None
-        ).exists():
-            raise serializers.ValidationError({
-                "assigned_to": "This developer is already assigned to this subtask."
-            })
+        # DUPLICATE SUBTASK VALIDATION
+        if title and assigned_to:
+
+            existing_subtask = ProjectSubTask.objects.filter(
+                title__iexact=title.strip(),
+                project_task=project_task,
+                assigned_to=assigned_to,
+                is_deleted=False
+            )
+
+            # Exclude current subtask during PUT/PATCH
+            if self.instance:
+                existing_subtask = existing_subtask.exclude(
+                    id=self.instance.id
+                )
+
+            if existing_subtask.exists():
+                raise serializers.ValidationError({
+                    "assigned_to": (
+                        "This developer is already assigned to this "
+                        "subtask."
+                    )
+                })
 
         return attrs
 

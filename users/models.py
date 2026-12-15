@@ -431,7 +431,7 @@ class ProjectTask(models.Model):
 
     title = models.CharField(
         max_length=200,
-        unique=True
+        
     )
 
     project = models.ForeignKey(

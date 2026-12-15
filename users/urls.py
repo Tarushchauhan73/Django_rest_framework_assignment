@@ -6,6 +6,10 @@ from . import views
 from .views import CommonBulkAPIView, ProfileListView, ProjectTaskCommentListCreateAPIView
 
 
+from django.views.decorators.csrf import csrf_exempt
+
+
+
 # Custom response for incorrect API URLs
 def api_not_found(request):
     return JsonResponse(
@@ -14,11 +18,22 @@ def api_not_found(request):
         },
         status=404
     )
+@csrf_exempt
+def invalid_api_url(request, invalid_path=''):
+    return JsonResponse(
+        {
+            "error": "Invalid API URL.",
+            "message": "The requested API endpoint does not exist."
+        },
+        status=404
+    )
 
 
 urlpatterns = [
 
     # USER URLS
+
+    
 
     path(
         "users/",
@@ -270,9 +285,10 @@ path(
     name="common-bulk-operation"
 ),
 
-# INVALID API URL - MUST BE LAST
 
-re_path(r"^.*$", api_not_found, name="api-not-found"),
+
+# INVALID API URL 
+re_path(r"^.*$", invalid_api_url, name="api-not-found"),
 
 ]
 

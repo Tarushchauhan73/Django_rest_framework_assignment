@@ -635,7 +635,25 @@ class UserDetailView(APIView):
         )
 
     # PUT USER
+    
+    # PUT USER
     def put(self, request, pk):
+
+        # Check empty request body
+        if not request.data:
+
+            user = self.get_object(pk)
+
+            return Response(
+                {
+                    "message": "There is nothing to update.",
+                    **UserSerializer(
+                        user,
+                        context={"request": request}
+                    ).data
+                },
+                status=status.HTTP_200_OK
+            )
 
         return self.update_user(
             request,
@@ -643,8 +661,25 @@ class UserDetailView(APIView):
             partial=False
         )
 
+
     # PATCH USER
     def patch(self, request, pk):
+
+        # Check empty request body
+        if not request.data:
+
+            user = self.get_object(pk)
+
+            return Response(
+                {
+                    "message": "There is nothing to update.",
+                    **UserSerializer(
+                        user,
+                        context={"request": request}
+                    ).data
+                },
+                status=status.HTTP_200_OK
+            )
 
         action = str(
             request.data.get("action", "")
@@ -719,47 +754,32 @@ class UserDetailView(APIView):
                 status=status.HTTP_200_OK
             )
 
-        # OPTION 2: COMMUNICATION UPDATE
-        if "communications" in request.data:
+        # OPTION 2: NORMAL PATCH UPDATE
+        user = self.get_object(pk)
 
-            if set(request.data.keys()) != {"communications"}:
-                return Response(
-                    {
-                        "message": (
-                            "For communication updates, provide only "
-                            "the communications field."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
+        serializer = UserSerializer(
+            user,
+            data=request.data,
+            partial=True,
+            context={"request": request}
+        )
 
-            user = self.get_object(pk)
+        serializer.is_valid(raise_exception=True)
 
-            serializer = UserSerializer(
-                user,
-                data=request.data,
-                partial=True,
-                context={"request": request}
-            )
-
-            serializer.is_valid(raise_exception=True)
-
-            serializer.save(updated_by=request.user)
-
-            return Response(
-                serializer.data,
-                status=status.HTTP_200_OK
-            )
+        serializer.save(updated_by=request.user)
 
         return Response(
             {
                 "message": (
-                    "Invalid action. Provide action: delete, "
-                    "or send communications for communication updates."
-                )
+                    "Password changed successfully."
+                    if "password" in request.data
+                    else "User updated successfully."
+                ),
+                **serializer.data
             },
-            status=status.HTTP_400_BAD_REQUEST
+            status=status.HTTP_200_OK
         )
+
 
     # HELPER METHOD FOR CREATOR ROLE
     @staticmethod

@@ -1,0 +1,18 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/profiles/19/permissions/
+method: PUT
+body:
+  type: json
+  content: |-
+    {
+        "permissions": [
+            "view_user",
+            "add_user",
+            "change_user"
+        ]
+    }
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_062b}}"
+order: 39000

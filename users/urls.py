@@ -3,7 +3,7 @@ from django.urls import path, re_path
 from django.http import JsonResponse
 
 from . import views
-from .views import CommonBulkAPIView, ProfileListView, ProjectTaskCommentListCreateAPIView
+from .views import CommonBulkAPIView, MetadataAPIView, ProfileListView, ProjectTaskCommentListCreateAPIView
 
 
 from django.views.decorators.csrf import csrf_exempt
@@ -284,8 +284,13 @@ path(
     CommonBulkAPIView.as_view(),
     name="common-bulk-operation"
 ),
+path(
+    "profiles/<int:pk>/permissions/",
+    views.ProfilePermissionAPIView.as_view(),
+    name="profile-permissions"
+),
 
-
+path("metadata/", MetadataAPIView.as_view(), name="metadata"),
 
 # INVALID API URL 
 re_path(r"^.*$", invalid_api_url, name="api-not-found"),

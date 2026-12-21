@@ -27,7 +27,7 @@ from rest_framework import status
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework.response import Response
 from rest_framework.views import APIView
-
+from rest_framework.renderers import JSONRenderer
 from config import settings
 
 from .models import (
@@ -42,7 +42,7 @@ from .models import (
     ProjectType,
     UsersCommunication,
 )
-from .serializers import OldClientSerializer, ProjectAttachementSerializer, ProjectMappingSerializer, ProjectStatusSerializer, ProjectSubTaskSerializer, ProjectTaskCommentSerializer, ProjectTaskSerializer, ProjectTaskStatusSerializer, ProjectTypeSerializer
+from .serializers import OldClientSerializer, ProfilePermissionSerializer, ProjectAttachementSerializer, ProjectMappingSerializer, ProjectStatusSerializer, ProjectSubTaskSerializer, ProjectTaskCommentSerializer, ProjectTaskSerializer, ProjectTaskStatusSerializer, ProjectTypeSerializer
 from .models import Client, Project, Profile
 from .serializers import (
     UserSerializer,
@@ -376,22 +376,52 @@ class ProjectTaskStatusDetailAPIView(APIView):
             {"message": "Project task status deleted successfully."},
             status=status.HTTP_200_OK
         )
+    
+def has_profile_permission(user, codename, app_label="users"):
 
+    profile = getattr(user, "profiles", None)
+
+    if not profile or not profile.is_active:
+        return False
+
+    # Superadmin has unrestricted access
+    if profile.name.strip().lower() == "superadmin":
+        return True
+
+    return profile.permissions.filter(
+        codename=codename,
+        content_type__app_label=app_label
+    ).exists()
 
 
 class UserListCreateView(APIView):
+
     permission_classes = [IsAuthenticated]
 
+    # GET ALL USERS
     def get(self, request):
+
+        # DYNAMIC PERMISSION CHECK
+        if not has_profile_permission(request.user, "view_user"):
+            return Response(
+                {
+                    "message": "You do not have permission to view users."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
 
         # LOGIN-BASED DATA ACCESS
         profile = getattr(request.user, "profiles", None)
         user_role = profile.name.strip().lower() if profile else ""
 
         if user_role == "superadmin":
-            users = User.objects.filter(is_deleted=False)
+
+            users = User.objects.filter(
+                is_deleted=False
+            )
 
         elif user_role == "admin":
+
             users = User.objects.filter(
                 Q(created_by=request.user) |
                 Q(id=request.user.id),
@@ -399,6 +429,7 @@ class UserListCreateView(APIView):
             )
 
         else:
+
             users = User.objects.filter(
                 id=request.user.id,
                 is_deleted=False
@@ -410,11 +441,13 @@ class UserListCreateView(APIView):
         if is_client is not None:
 
             if is_client.lower() == "true":
+
                 users = users.filter(
                     profiles__name__iexact="client"
                 )
 
             elif is_client.lower() == "false":
+
                 users = users.exclude(
                     profiles__name__iexact="client"
                 )
@@ -424,17 +457,22 @@ class UserListCreateView(APIView):
 
         if search.lower() == "inactive":
 
-            users = users.filter(status__iexact="Inactive")
+            users = users.filter(
+                status__iexact="Inactive"
+            )
 
         elif search.lower() == "active":
 
-            users = users.filter(status__iexact="Active")
+            users = users.filter(
+                status__iexact="Active"
+            )
 
         else:
 
             users = users.filter(status="Active")
 
             if search:
+
                 users = users.filter(
                     Q(username__icontains=search) |
                     Q(first_name__icontains=search) |
@@ -449,6 +487,7 @@ class UserListCreateView(APIView):
         profile_id = request.query_params.get("profile_id")
 
         if profile_id:
+
             users = users.filter(
                 profiles_id=profile_id
             )
@@ -457,6 +496,7 @@ class UserListCreateView(APIView):
         role = request.query_params.get("role")
 
         if role:
+
             users = users.filter(
                 profiles__name__iexact=role.strip()
             )
@@ -465,6 +505,7 @@ class UserListCreateView(APIView):
         first_name = request.query_params.get("first_name")
 
         if first_name:
+
             users = users.filter(
                 first_name__icontains=first_name
             )
@@ -473,6 +514,7 @@ class UserListCreateView(APIView):
         last_name = request.query_params.get("last_name")
 
         if last_name:
+
             users = users.filter(
                 last_name__icontains=last_name
             )
@@ -481,6 +523,7 @@ class UserListCreateView(APIView):
         email = request.query_params.get("email")
 
         if email:
+
             users = users.filter(
                 Q(email__icontains=email) |
                 Q(communications__email__icontains=email)
@@ -490,6 +533,7 @@ class UserListCreateView(APIView):
         phone = request.query_params.get("phone")
 
         if phone:
+
             users = users.filter(
                 phone__icontains=phone
             )
@@ -498,6 +542,7 @@ class UserListCreateView(APIView):
         nationality = request.query_params.get("nationality")
 
         if nationality:
+
             users = users.filter(
                 nationality__icontains=nationality
             )
@@ -506,6 +551,7 @@ class UserListCreateView(APIView):
         gender = request.query_params.get("gender")
 
         if gender:
+
             users = users.filter(
                 gender__iexact=gender
             )
@@ -518,7 +564,9 @@ class UserListCreateView(APIView):
         paginator.page_size = 100
 
         page = paginator.paginate_queryset(
-            users, request, view=self
+            users,
+            request,
+            view=self
         )
 
         serializer = UserSerializer(
@@ -531,22 +579,14 @@ class UserListCreateView(APIView):
             serializer.data
         )
 
+    # CREATE USER
     def post(self, request):
 
-        # ONLY SUPERADMIN AND ADMIN CAN CREATE USERS
-        profile_name = ""
-
-        if request.user.profiles:
-            profile_name = (
-                request.user.profiles.name.strip().lower()
-            )
-
-        if profile_name not in ["superadmin", "admin"]:
+        # DYNAMIC PERMISSION CHECK
+        if not has_profile_permission(request.user, "add_user"):
             return Response(
                 {
-                    "message": (
-                        "Only superadmin and admin can create users."
-                    )
+                    "message": "You do not have permission to create users."
                 },
                 status=status.HTTP_403_FORBIDDEN
             )
@@ -573,20 +613,16 @@ class UserListCreateView(APIView):
                 user,
                 context={"request": request}
             ).data,
-            status=status.HTTP_201_CREATED,
+            status=status.HTTP_201_CREATED
         )
-
-# USER DETAIL, UPDATE AND SOFT DELETE
-
-
-
-
+    
 class UserDetailView(APIView):
+
     permission_classes = [IsAuthenticated]
 
     def get_object(self, pk, allow_admin=False):
 
-        # Invalid URL validation
+        # INVALID URL VALIDATION
         if (
             str(pk).lower() in ["null", "none"]
             or not str(pk).isdigit()
@@ -599,17 +635,19 @@ class UserDetailView(APIView):
         profile = getattr(self.request.user, "profiles", None)
         user_role = profile.name.strip().lower() if profile else ""
 
-        # Superadmin can access all users.
-        # Admin can access all users when allow_admin=True.
+        # SUPERADMIN CAN ACCESS ALL USERS
+        # ADMIN CAN ACCESS ALL USERS WHEN allow_admin=True
         if user_role == "superadmin" or (
             allow_admin and user_role == "admin"
         ):
+
             user = User.objects.filter(
                 pk=pk,
                 is_deleted=False
             ).first()
 
         else:
+
             user = User.objects.filter(
                 pk=pk,
                 id=self.request.user.id,
@@ -627,19 +665,38 @@ class UserDetailView(APIView):
     # GET USER
     def get(self, request, pk):
 
+        # DYNAMIC PERMISSION CHECK
+        if not has_profile_permission(request.user, "view_user"):
+            return Response(
+                {
+                    "message": "You do not have permission to view users."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         user = self.get_object(pk)
 
         return Response(
-            UserSerializer(user).data,
+            UserSerializer(
+                user,
+                context={"request": request}
+            ).data,
             status=status.HTTP_200_OK
         )
 
     # PUT USER
-    
-    # PUT USER
     def put(self, request, pk):
 
-        # Check empty request body
+        # DYNAMIC PERMISSION CHECK
+        if not has_profile_permission(request.user, "change_user"):
+            return Response(
+                {
+                    "message": "You do not have permission to update users."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # CHECK EMPTY REQUEST BODY
         if not request.data:
 
             user = self.get_object(pk)
@@ -661,12 +718,22 @@ class UserDetailView(APIView):
             partial=False
         )
 
-
     # PATCH USER
     def patch(self, request, pk):
 
-        # Check empty request body
+        # CHECK EMPTY REQUEST BODY
         if not request.data:
+
+            if not has_profile_permission(
+                request.user,
+                "change_user"
+            ):
+                return Response(
+                    {
+                        "message": "You do not have permission to update users."
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
 
             user = self.get_object(pk)
 
@@ -688,30 +755,36 @@ class UserDetailView(APIView):
         # OPTION 1: SOFT DELETE
         if action == "delete":
 
+            # DYNAMIC PERMISSION CHECK
+            if not has_profile_permission(
+                request.user,
+                "delete_user"
+            ):
+                return Response(
+                    {
+                        "message": "You do not have permission to delete users."
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
             profile = getattr(request.user, "profiles", None)
 
             if profile is None:
                 return Response(
-                    {"message": "User profile not found."},
+                    {
+                        "message": "User profile not found."
+                    },
                     status=status.HTTP_403_FORBIDDEN
                 )
 
             user_role = profile.name.strip().lower()
 
-            if user_role not in ["superadmin", "admin"]:
-                return Response(
-                    {
-                        "message": (
-                            "You do not have permission to delete users. "
-                            "Only superadmin and admin can delete users."
-                        )
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
+            user = self.get_object(
+                pk,
+                allow_admin=True
+            )
 
-            user = self.get_object(pk, allow_admin=True)
-
-            # Admin restrictions
+            # ADMIN RESTRICTIONS
             if user_role == "admin":
 
                 creator_role = self.get_creator_role(user)
@@ -750,11 +823,26 @@ class UserDetailView(APIView):
             )
 
             return Response(
-                {"message": "User deleted successfully."},
+                {
+                    "message": "User deleted successfully."
+                },
                 status=status.HTTP_200_OK
             )
 
         # OPTION 2: NORMAL PATCH UPDATE
+
+        # DYNAMIC PERMISSION CHECK
+        if not has_profile_permission(
+            request.user,
+            "change_user"
+        ):
+            return Response(
+                {
+                    "message": "You do not have permission to update users."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         user = self.get_object(pk)
 
         serializer = UserSerializer(
@@ -766,7 +854,9 @@ class UserDetailView(APIView):
 
         serializer.is_valid(raise_exception=True)
 
-        serializer.save(updated_by=request.user)
+        serializer.save(
+            updated_by=request.user
+        )
 
         return Response(
             {
@@ -779,7 +869,6 @@ class UserDetailView(APIView):
             },
             status=status.HTTP_200_OK
         )
-
 
     # HELPER METHOD FOR CREATOR ROLE
     @staticmethod
@@ -800,7 +889,7 @@ class UserDetailView(APIView):
         profile = getattr(request.user, "profiles", None)
         user_role = profile.name.strip().lower() if profile else ""
 
-        # Get active, non-deleted user
+        # GET ACTIVE, NON-DELETED USER
         user = User.objects.filter(
             pk=pk,
             status="Active",
@@ -810,7 +899,7 @@ class UserDetailView(APIView):
         if user is None:
             raise NotFound("User not found.")
 
-        # SUPERADMIN can update all fields
+        # SUPERADMIN CAN UPDATE ALL FIELDS
         if user_role == "superadmin":
             pass
 
@@ -825,7 +914,7 @@ class UserDetailView(APIView):
 
             creator_role = self.get_creator_role(user)
 
-            # Admin can update only status of Superadmin-created users
+            # ADMIN CAN UPDATE ONLY STATUS OF SUPERADMIN-CREATED USERS
             if creator_role == "superadmin":
 
                 if set(request.data.keys()) != {"status"}:
@@ -839,7 +928,7 @@ class UserDetailView(APIView):
                         status=status.HTTP_403_FORBIDDEN
                     )
 
-            # Admin can fully update own-created users or own account
+            # ADMIN CAN FULLY UPDATE OWN-CREATED USERS OR OWN ACCOUNT
             elif not is_own_user and not is_created_by_admin:
 
                 return Response(
@@ -873,13 +962,14 @@ class UserDetailView(APIView):
 
         serializer.is_valid(raise_exception=True)
 
-        serializer.save(updated_by=request.user)
+        serializer.save(
+            updated_by=request.user
+        )
 
         return Response(
             serializer.data,
             status=status.HTTP_200_OK
         )
-
 
 
 class UserRestoreView(APIView):
@@ -1007,11 +1097,21 @@ class LoginView(APIView):
 
 
 
+
 class ProjectTaskListCreateAPIView(APIView):
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+
+        # DYNAMIC VIEW PERMISSION
+        if not has_profile_permission(
+            request.user, "view_projecttask", "users"
+        ):
+            return Response(
+                {"message": "You do not have permission to view project tasks."},
+                status=status.HTTP_403_FORBIDDEN
+            )
 
         # GET TASKS
         tasks = ProjectTask.objects.select_related(
@@ -1368,6 +1468,17 @@ class ProjectTaskListCreateAPIView(APIView):
 
     def post(self, request):
 
+        # DYNAMIC CREATE PERMISSION
+        if not has_profile_permission(
+            request.user, "add_projecttask", "users"
+        ):
+            return Response(
+                {
+                    "message": "You do not have permission to create project tasks."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         # PROFILES ALLOWED TO CREATE TASKS
 
         allowed_profiles = [
@@ -1455,6 +1566,7 @@ class ProjectTaskListCreateAPIView(APIView):
             status=status.HTTP_400_BAD_REQUEST
         )
 
+
 class ProjectTaskDetailAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -1514,6 +1626,14 @@ class ProjectTaskDetailAPIView(APIView):
     # GET: View task details
     def get(self, request, pk):
 
+        if not has_profile_permission(
+            request.user, "view_projecttask", "users"
+        ):
+            return Response(
+                {"message": "You do not have permission to view project tasks."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         task = self.get_object(pk, request)
 
         serializer = ProjectTaskSerializer(
@@ -1530,9 +1650,12 @@ class ProjectTaskDetailAPIView(APIView):
     def put(self, request, pk):
         return self.update_task(request, pk, partial=False)
 
-    # PATCH: Soft delete task
+    # PATCH: Soft delete task or remove developer
     def patch(self, request, pk):
+
+        # REMOVE ASSIGNED DEVELOPER
         if "remove" in request.data:
+
             if request.data.get("remove") is not True or set(request.data) != {
                 "remove"
             }:
@@ -1540,7 +1663,29 @@ class ProjectTaskDetailAPIView(APIView):
                     {"message": "Use {\"remove\": true} to unassign the developer."},
                     status=status.HTTP_400_BAD_REQUEST
                 )
+
+            if not has_profile_permission(
+                request.user, "change_projecttask", "users"
+            ):
+                return Response(
+                    {
+                        "message": "You do not have permission to update project tasks."
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
             return self.remove_task_assignee(request, pk)
+
+        # DYNAMIC DELETE PERMISSION
+        if not has_profile_permission(
+            request.user, "delete_projecttask", "users"
+        ):
+            return Response(
+                {
+                    "message": "You do not have permission to delete project tasks."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
 
         check_delete_permission(request)
 
@@ -1559,8 +1704,10 @@ class ProjectTaskDetailAPIView(APIView):
         )
 
     def remove_task_assignee(self, request, pk):
+
         profile = getattr(request.user, "profiles", None)
         role = profile.name.strip().lower() if profile else ""
+
         allowed_roles = ["superadmin", "admin", "manager", "teamleader"]
 
         if role not in allowed_roles:
@@ -1570,11 +1717,13 @@ class ProjectTaskDetailAPIView(APIView):
             )
 
         task = self.get_object(pk, request)
+
         if role == "manager" and task.project.manager_id != request.user.pk:
             return Response(
                 {"message": "You can only remove developers from your own projects."},
                 status=status.HTTP_403_FORBIDDEN
             )
+
         if role == "teamleader" and not ProjectMapping.objects.filter(
             project=task.project,
             assign_to=request.user
@@ -1583,6 +1732,7 @@ class ProjectTaskDetailAPIView(APIView):
                 {"message": "This project is not assigned to you."},
                 status=status.HTTP_403_FORBIDDEN
             )
+
         if task.assigned_to_id is None:
             return Response(
                 {"message": "This task has no assigned developer to remove."},
@@ -1591,14 +1741,29 @@ class ProjectTaskDetailAPIView(APIView):
 
         task.assigned_to = None
         task.updated_by = request.user
-        task.save(update_fields=["assigned_to", "updated_by", "updated_at"])
+
+        task.save(
+            update_fields=["assigned_to", "updated_by", "updated_at"]
+        )
+
         return Response(
             {"message": "Developer removed from task successfully."},
             status=status.HTTP_200_OK
         )
 
-    # Update task
+    # UPDATE TASK
     def update_task(self, request, pk, partial=False):
+
+        # DYNAMIC UPDATE PERMISSION
+        if not has_profile_permission(
+            request.user, "change_projecttask", "users"
+        ):
+            return Response(
+                {
+                    "message": "You do not have permission to update project tasks."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
 
         task = self.get_object(pk, request)
 
@@ -1624,6 +1789,7 @@ class ProjectTaskDetailAPIView(APIView):
             serializer.errors,
             status=status.HTTP_400_BAD_REQUEST
         )
+
 
 
 
@@ -2387,10 +2553,22 @@ class ClientRestoreView(APIView):
         )
 
 
+
 class ProjectListCreateView(generics.ListCreateAPIView):
     serializer_class = ProjectSerializer
     permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def list(self, request, *args, **kwargs):
+        if not has_profile_permission(
+            request.user, "view_project", "users"
+        ):
+            return Response(
+                {"message": "You do not have permission to view projects."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        return super().list(request, *args, **kwargs)
 
     def get_queryset(self):
         user = self.request.user
@@ -2422,12 +2600,11 @@ class ProjectListCreateView(generics.ListCreateAPIView):
         elif user_role == "manager":
             projects = projects.filter(manager=user)
 
-        # TEAM LEADER CAN SEE PROJECTS ASSIGNED THROUGH PROJECT MAPPING
         elif user_role == "teamleader":
             projects = projects.filter(
                 project_mappings__assign_to=user
             )
-        # DEVELOPER CAN SEE PROJECTS ASSIGNED THROUGH PROJECT MAPPING
+
         elif user_role == "developer":
             projects = projects.filter(
                 project_mappings__developers=user
@@ -2437,7 +2614,7 @@ class ProjectListCreateView(generics.ListCreateAPIView):
             projects = projects.filter(
                 client__email__iexact=user.email
             )
-        
+
         else:
             return Project.objects.none()
 
@@ -2552,6 +2729,16 @@ class ProjectListCreateView(generics.ListCreateAPIView):
     # ONLY ADMIN AND SUPERADMIN CAN CREATE PROJECTS
     def create(self, request, *args, **kwargs):
 
+        if not has_profile_permission(
+            request.user, "add_project", "users"
+        ):
+            return Response(
+                {
+                    "message": "You do not have permission to create projects."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         profile = getattr(request.user, "profiles", None)
 
         if profile is None or profile.name.strip().lower() not in [
@@ -2584,8 +2771,6 @@ class ProjectListCreateView(generics.ListCreateAPIView):
         )
 
         self.notification_results = send_project_notifications(project)
-
-    
 
 class ProjectRestoreView(APIView):
     parser_classes = [AllowAny]
@@ -2998,6 +3183,7 @@ def check_project_attachment_delete_access(request, project, attachment):
     )
 
 
+
 class ProjectDetailView(APIView):
     serializer_class = ProjectSerializer
     permission_classes = [IsAuthenticated]
@@ -3021,7 +3207,17 @@ class ProjectDetailView(APIView):
 
         return project
 
+    # GET PROJECT
     def get(self, request, pk):
+
+        if not has_profile_permission(
+            request.user, "view_project", "users"
+        ):
+            return Response(
+                {"message": "You do not have permission to view projects."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         project = self.get_object(pk)
 
         serializer = self.serializer_class(
@@ -3034,7 +3230,17 @@ class ProjectDetailView(APIView):
             status=status.HTTP_200_OK
         )
 
+    # UPDATE PROJECT USING PUT
     def put(self, request, pk):
+
+        if not has_profile_permission(
+            request.user, "change_project", "users"
+        ):
+            return Response(
+                {"message": "You do not have permission to update projects."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         project = self.get_object(pk)
 
         permission_error = check_project_attachment_upload_access(
@@ -3044,6 +3250,7 @@ class ProjectDetailView(APIView):
             return permission_error
 
         role = get_project_actor_role(request)
+
         if role == "manager":
             if (
                 not set(request.data.keys()).issubset(
@@ -3059,7 +3266,6 @@ class ProjectDetailView(APIView):
                     {
                         "error": (
                             "you dont have permission to update this "
-                            
                         )
                     },
                     status=status.HTTP_403_FORBIDDEN,
@@ -3080,10 +3286,30 @@ class ProjectDetailView(APIView):
             status=status.HTTP_200_OK
         )
 
+    # UPDATE OR SOFT DELETE PROJECT USING PATCH
     def patch(self, request, pk):
+
         project = self.get_object(pk)
+
+        if request.data.get("action") == "delete":
+            permission_codename = "delete_project"
+        else:
+            permission_codename = "change_project"
+
+        if not has_profile_permission(
+            request.user, permission_codename, "users"
+        ):
+            return Response(
+                {
+                    "message": "You do not have permission to perform this action."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         role = get_project_actor_role(request)
+
         if role == "manager":
+
             if project.manager_id != request.user.pk:
                 return Response(
                     {
@@ -3093,6 +3319,7 @@ class ProjectDetailView(APIView):
                     },
                     status=status.HTTP_403_FORBIDDEN,
                 )
+
             if (
                 not request.data
                 or not set(request.data.keys()).issubset(
@@ -3107,6 +3334,7 @@ class ProjectDetailView(APIView):
                     },
                     status=status.HTTP_403_FORBIDDEN,
                 )
+
         else:
             permission_error = check_project_admin_access(
                 request, project, "update"
@@ -3117,11 +3345,12 @@ class ProjectDetailView(APIView):
         if "attachments" in request.data or "attachments_id" in request.data:
             return Response(
                 {"error": "Use PUT to add or remove project attachments."},
-                status=status.HTTP_400_BAD_REQUEST,
+                status=status.HTTP_400_BAD_REQUEST
             )
 
         # Soft delete project
         if request.data.get("action") == "delete":
+
             project.is_deleted = True
             project.updated_by = request.user
 
@@ -3154,6 +3383,7 @@ class ProjectDetailView(APIView):
             status=status.HTTP_200_OK
         )
 
+    # DELETE PROJECT OR PROJECT ATTACHMENTS
     def delete(self, request, pk):
 
         project = Project.objects.filter(pk=pk).first()
@@ -3177,6 +3407,7 @@ class ProjectDetailView(APIView):
 
         if delete_all:
             role = get_project_actor_role(request)
+
             if role == "manager":
                 if project.manager_id != request.user.pk:
                     return Response(
@@ -3188,15 +3419,18 @@ class ProjectDetailView(APIView):
                         },
                         status=status.HTTP_403_FORBIDDEN,
                     )
+
                 attachments = project.attachments.filter(
                     uploaded_by=request.user
                 )
+
             else:
                 permission_error = check_project_admin_access(
                     request, project, "delete attachments from"
                 )
                 if permission_error:
                     return permission_error
+
                 attachments = project.attachments.all()
 
         elif attachment_ids is not None:
@@ -3219,7 +3453,9 @@ class ProjectDetailView(APIView):
                 )
 
             try:
-                attachment_ids = list(set(int(i) for i in attachment_ids))
+                attachment_ids = list(
+                    set(int(i) for i in attachment_ids)
+                )
             except (ValueError, TypeError):
                 return Response(
                     {
@@ -3247,7 +3483,20 @@ class ProjectDetailView(APIView):
                 )
                 if permission_error:
                     return permission_error
+
         elif not delete_all:
+
+            # Dynamic permission check for project deletion
+            if not has_profile_permission(
+                request.user, "delete_project", "users"
+            ):
+                return Response(
+                    {
+                        "message": "You do not have permission to delete projects."
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
             permission_error = check_project_admin_access(
                 request, project, "delete"
             )
@@ -3255,6 +3504,7 @@ class ProjectDetailView(APIView):
                 return permission_error
 
         if not delete_all and attachment_ids is None:
+
             # Soft-delete the entire project
             project.is_deleted = True
             project.updated_by = request.user
@@ -5451,4 +5701,87 @@ class CommonBulkAPIView(APIView):
                 "deleted_count": len(records),
             },
             status=status.HTTP_200_OK,
+        )
+
+
+class ProfilePermissionAPIView(APIView):
+
+    renderer_classes = [JSONRenderer]
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def put(self, request, pk):
+
+        # Only Superadmin can assign permissions
+        profile = getattr(request.user, "profiles", None)
+
+        if not profile or profile.name.strip().lower() != "superadmin":
+            return Response(
+                {
+                    "message": "Only Superadmin can assign profile permissions."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # Get the profile whose permissions need to be updated
+        target_profile = Profile.objects.filter(
+            pk=pk,
+            is_active=True
+        ).first()
+
+        if not target_profile:
+            return Response(
+                {
+                    "message": "Profile not found."
+                },
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Validate permissions
+        serializer = ProfilePermissionSerializer(data=request.data)
+
+        serializer.is_valid(raise_exception=True)
+
+        # Assign permissions to profile
+        permissions = serializer.validated_data["permissions"]
+
+        target_profile.permissions.set(permissions)
+
+        return Response(
+            {
+                "message": "Profile permissions updated successfully.",
+                "profile_id": target_profile.id,
+                "profile_name": target_profile.name,
+                "total_permissions": len(permissions),
+                "permissions": [
+                    permission.codename
+                    for permission in permissions
+                ]
+            },
+            status=status.HTTP_200_OK
+        )
+
+
+class MetadataAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        profile = getattr(request.user, "profiles", None)
+
+        if not profile or not profile.is_active:
+            return Response(
+                {"message": "User profile not found or inactive."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        permissions = profile.permissions.all().order_by("codename")
+
+        return Response(
+            {
+                "profile": profile.name,
+                "permissions": list(
+                    permissions.values_list("codename", flat=True)
+                )
+            },
+            status=status.HTTP_200_OK
         )

@@ -3016,3 +3016,47 @@ class ProjectSubTaskSerializer(serializers.ModelSerializer):
         }
 
         return data
+
+from django.contrib.auth.models import Permission
+from rest_framework import serializers
+
+
+class ProfilePermissionSerializer(serializers.Serializer):
+
+    permissions = serializers.ListField(
+        child=serializers.CharField(
+            allow_blank=False,
+            trim_whitespace=True
+        ),
+        required=True,
+        allow_empty=True,
+        error_messages={
+            "required": "Please provide permissions.",
+            "not_a_list": "Permissions must be a list."
+        }
+    )
+
+    def validate_permissions(self, value):
+
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError(
+                "Duplicate permissions are not allowed."
+            )
+
+        permission_objects = []
+
+        for codename in value:
+
+            permission = Permission.objects.filter(
+                codename=codename,
+                content_type__app_label="users"
+            ).first()
+
+            if not permission:
+                raise serializers.ValidationError(
+                    f"Permission '{codename}' does not exist."
+                )
+
+            permission_objects.append(permission)
+
+        return permission_objects

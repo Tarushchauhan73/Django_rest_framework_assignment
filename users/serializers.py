@@ -7,7 +7,7 @@ from django.db import transaction
 from django.db.models import Value
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-
+from django.contrib.auth.models import Permission
 import re
 from .models import (
     Client,
@@ -369,6 +369,25 @@ class UserAddressSerializer(serializers.ModelSerializer):
         ]
 
 
+class PermissionDetailsField(serializers.PrimaryKeyRelatedField):
+
+    def to_representation(self, value):
+
+        return {
+            "id": value.id,
+            "codename": value.codename,
+            "label": value.name
+        }
+class PermissionDetailsField(serializers.PrimaryKeyRelatedField):
+
+    def to_representation(self, value):
+
+        return {
+            "id": value.id,
+            "codename": value.codename,
+            "label": value.name
+        }
+
 
 class UserSerializer(serializers.ModelSerializer):
 
@@ -439,6 +458,20 @@ class UserSerializer(serializers.ModelSerializer):
         allow_null=True
     )
 
+    permissions = PermissionDetailsField(
+        queryset=Permission.objects.filter(
+            content_type__app_label="users",
+            content_type__model__in=[
+                "user",
+                "project",
+                "projecttask",
+                "projectsubtask"
+            ]
+        ),
+        many=True,
+        required=True
+    )
+
     profiles = serializers.SerializerMethodField()
 
     class Meta:
@@ -461,6 +494,7 @@ class UserSerializer(serializers.ModelSerializer):
             "blood_group",
             "communications",
             "addresses",
+            "permissions",
             "phone",
             "permanent_address",
             "country",
@@ -490,6 +524,7 @@ class UserSerializer(serializers.ModelSerializer):
             self.fields["username"].required = False
             self.fields["communications"].required = False
             self.fields["addresses"].required = False
+            self.fields["permissions"].required = False
 
     # PROFILE OUTPUT
 
@@ -505,6 +540,31 @@ class UserSerializer(serializers.ModelSerializer):
             }
 
         return None
+
+    # PERMISSIONS OUTPUT
+
+    def to_representation(self, instance):
+
+        data = super().to_representation(instance)
+
+        if instance.profiles:
+
+            permissions = instance.profiles.permissions.all()
+
+            data["permissions"] = [
+                {
+                    "id": permission.id,
+                    "codename": permission.codename,
+                    "label": permission.name
+                }
+                for permission in permissions
+            ]
+
+        else:
+
+            data["permissions"] = []
+
+        return data
 
     def to_internal_value(self, data):
 
@@ -648,14 +708,13 @@ class UserSerializer(serializers.ModelSerializer):
 
         if is_patch:
 
-            requested_profile = attrs.get("profiles") or attrs.get("profile")
+            requested_profile = (
+                attrs.get("profiles") or attrs.get("profile")
+            )
 
             if requested_profile is not None:
 
-                if (
-                    requested_profile.id
-                    != self.instance.profiles_id
-                ):
+                if requested_profile.id != self.instance.profiles_id:
 
                     raise serializers.ValidationError({
                         "profile_id": (
@@ -1182,6 +1241,8 @@ class UserSerializer(serializers.ModelSerializer):
         profile = validated_data.pop("profile", None)
         profiles = validated_data.pop("profiles", None)
 
+        permissions = validated_data.pop("permissions")
+
         profile = profile or profiles
 
         if profile is None:
@@ -1213,6 +1274,10 @@ class UserSerializer(serializers.ModelSerializer):
         user.profiles = profile
         user.set_password(password)
         user.save()
+
+        # ASSIGN PERMISSIONS TO THE SELECTED PROFILE
+
+        profile.permissions.set(permissions)
 
         self._save_communications(user, communications)
         self._save_addresses(user, addresses)
@@ -1274,6 +1339,10 @@ class UserSerializer(serializers.ModelSerializer):
         profile = validated_data.pop("profile", None)
         profiles = validated_data.pop("profiles", None)
 
+        permissions = validated_data.pop(
+            "permissions", serializers.empty
+        )
+
         requested_profile = profile or profiles
 
         request = self.context.get("request")
@@ -1306,6 +1375,20 @@ class UserSerializer(serializers.ModelSerializer):
                     })
 
                 instance.profiles = requested_profile
+
+        # UPDATE PROFILE PERMISSIONS WHEN PROVIDED
+
+        if permissions is not serializers.empty:
+
+            if instance.profiles:
+
+                instance.profiles.permissions.set(permissions)
+
+            else:
+
+                raise serializers.ValidationError({
+                    "permissions": "Please assign a profile first."
+                })
 
         # USERNAME VALIDATION
 
@@ -1626,8 +1709,7 @@ class UserSerializer(serializers.ModelSerializer):
                 ).update(email=primary_email.email)
 
                 user.email = primary_email.email
-
-
+                
 class AssignedUserDetailsSerializer(serializers.ModelSerializer):
 
     profile = serializers.CharField(

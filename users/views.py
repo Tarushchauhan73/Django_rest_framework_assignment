@@ -29,7 +29,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.renderers import JSONRenderer
 from config import settings
-
+from django.contrib.auth.models import Permission
 from .models import (
     Project,
     ProjectAttachement,
@@ -1039,6 +1039,8 @@ class UserRestoreView(APIView):
   
 
 
+
+
 class LoginView(APIView):
     permission_classes = [AllowAny]
 
@@ -1057,7 +1059,7 @@ class LoginView(APIView):
 
         # Find user through primary communication email only
         communication = UsersCommunication.objects.select_related(
-            "user"
+            "user", "user__profiles"
         ).filter(
             email__iexact=email,
             is_primary=True,
@@ -1080,6 +1082,37 @@ class LoginView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        profile = getattr(user, "profiles", None)
+
+        # Superadmin gets all permissions
+        if profile and profile.name.strip().lower() == "superadmin":
+
+            profile_permissions = Permission.objects.select_related(
+                "content_type"
+            ).all().order_by("id")
+
+        else:
+            profile_permissions = []
+
+            if profile and profile.is_active:
+                profile_permissions = profile.permissions.select_related(
+                    "content_type"
+                ).all().order_by("id")
+
+        permissions = []
+
+        for permission in profile_permissions:
+
+            parts = permission.codename.split("_", 1)
+
+            permissions.append({
+                "id": permission.id,
+                "label": permission.name,
+                "codename": permission.codename,
+                "type": parts[0],
+                "model": permission.content_type.model
+            })
+
         # Generate JWT tokens
         refresh = RefreshToken.for_user(user)
 
@@ -1087,15 +1120,18 @@ class LoginView(APIView):
             {
                 "message": "Login successful.",
                 "user_id": user.id,
-                "role": user.profiles.name if user.profiles else None,
                 "email": communication.email,
-                "access": str(refresh.access_token),
+                "role": profile.name if profile else None,
+                "profile": {
+                    "id": profile.id,
+                   
+                } if profile else None,
                 "refresh": str(refresh),
+                "access": str(refresh.access_token),
+                "permissions": permissions,
             },
             status=status.HTTP_200_OK,
         )
-
-
 
 
 class ProjectTaskListCreateAPIView(APIView):
@@ -5710,58 +5746,43 @@ class ProfilePermissionAPIView(APIView):
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated]
 
-    def put(self, request, pk):
+    def get(self, request):
 
-        # Only Superadmin can assign permissions
-        profile = getattr(request.user, "profiles", None)
+        model_names = [
+            "user",
+            "project",
+            "projecttask",
+            "projectsubtask",
+            "profile",
+            "projecttaskcomment"
 
-        if not profile or profile.name.strip().lower() != "superadmin":
-            return Response(
+        ]
+
+        data = {}
+
+        for model_name in model_names:
+
+            permissions = Permission.objects.filter(
+                content_type__app_label="users",
+                content_type__model=model_name
+            ).order_by("id")
+
+            data[model_name] = [
                 {
-                    "message": "Only Superadmin can assign profile permissions."
-                },
-                status=status.HTTP_403_FORBIDDEN
-            )
-
-        # Get the profile whose permissions need to be updated
-        target_profile = Profile.objects.filter(
-            pk=pk,
-            is_active=True
-        ).first()
-
-        if not target_profile:
-            return Response(
-                {
-                    "message": "Profile not found."
-                },
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-        # Validate permissions
-        serializer = ProfilePermissionSerializer(data=request.data)
-
-        serializer.is_valid(raise_exception=True)
-
-        # Assign permissions to profile
-        permissions = serializer.validated_data["permissions"]
-
-        target_profile.permissions.set(permissions)
+                    "id": permission.id,
+                    "label": permission.name,
+                    "codename": permission.codename
+                }
+                for permission in permissions
+            ]
 
         return Response(
             {
-                "message": "Profile permissions updated successfully.",
-                "profile_id": target_profile.id,
-                "profile_name": target_profile.name,
-                "total_permissions": len(permissions),
-                "permissions": [
-                    permission.codename
-                    for permission in permissions
-                ]
+                "permissions": data
             },
             status=status.HTTP_200_OK
         )
-
-
+    
 class MetadataAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -5774,14 +5795,71 @@ class MetadataAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
+        role = profile.name.strip().lower().replace(" ", "")
+
+        if role not in ["superadmin", "admin","manager"]:
+            return Response(
+                {"message": "You do not have permission to access metadata."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         permissions = profile.permissions.all().order_by("codename")
+
+        profiles = Profile.objects.filter(
+            is_active=True
+        ).order_by("id")
+
+        project_types = ProjectType.objects.filter(
+            is_active=True
+        ).order_by("id")
+
+        project_statuses = ProjectStatus.objects.filter(
+            is_active=True
+        ).order_by("id")
+
+        task_statuses = ProjectTaskStatus.objects.filter(
+            is_active=True
+        ).order_by("id")
 
         return Response(
             {
                 "profile": profile.name,
+
                 "permissions": list(
                     permissions.values_list("codename", flat=True)
-                )
+                ),
+
+                "user": {
+                    "name": "Profile",
+                    "total_count": profiles.count(),
+                    "items": list(
+                        profiles.values("id", "name", "is_default")
+                    )
+                },
+
+                "project_type": {
+                    "name": "Project Type",
+                    "total_count": project_types.count(),
+                    "items": list(
+                        project_types.values("id", "name", "is_default")
+                    )
+                },
+
+                "project": {
+                    "name": "Project Status",
+                    "total_count": project_statuses.count(),
+                    "items": list(
+                        project_statuses.values("id", "name", "is_default")
+                    )
+                },
+
+                "task": {
+                    "name": "Task Status",
+                    "total_count": task_statuses.count(),
+                    "items": list(
+                        task_statuses.values("id", "name", "is_default")
+                    )
+                }
             },
             status=status.HTTP_200_OK
         )

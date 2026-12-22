@@ -141,10 +141,18 @@ urlpatterns = [
 
     # PROFILE URLS
 
+    # PROFILE URLS
+
     path(
         "profiles/",
         ProfileListView.as_view(),
         name="profile-list-create"
+    ),
+
+    path(
+        "profiles/permissions/",
+        views.ProfilePermissionAPIView.as_view(),
+        name="profile-permissions"
     ),
 
     path(
@@ -283,11 +291,6 @@ path(
     "bulk/",
     CommonBulkAPIView.as_view(),
     name="common-bulk-operation"
-),
-path(
-    "profiles/<int:pk>/permissions/",
-    views.ProfilePermissionAPIView.as_view(),
-    name="profile-permissions"
 ),
 
 path("metadata/", MetadataAPIView.as_view(), name="metadata"),

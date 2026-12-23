@@ -3092,15 +3092,11 @@ class ProfileDetailView(APIView):
     def update_role(self, request, pk, partial=False):
         profile = self.get_object(pk)
 
-        if profile is None:
-            return Response(
-                {"error": "Role not found."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
         permission_error = self.check_mutation_permission(request, profile)
         if permission_error:
             return permission_error
+
+        permissions = request.data.get("permissions", None)
 
         serializer = ProfileSerializer(
             profile,
@@ -3111,7 +3107,41 @@ class ProfileDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
 
-        return Response(serializer.data)
+        if permissions is not None:
+            permission_ids = []
+
+            for permission_id in permissions:
+                try:
+                    permission = Permission.objects.get(
+                        id=permission_id,
+                        content_type__app_label="users",
+                        content_type__model__in=[
+                            "user",
+                            "project",
+                            "projecttask",
+                            "projectsubtask",
+                        ],
+                    )
+                    permission_ids.append(permission.id)
+
+                except (Permission.DoesNotExist, ValueError, TypeError):
+                    return Response(
+                        {"error": f"Invalid permission ID: {permission_id}"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+            if permission_ids:
+                profile.permissions.add(*permission_ids)
+            else:
+                profile.permissions.clear()
+
+        return Response(
+            {
+                "message": "Profile updated and permissions assigned successfully.",
+                "data": ProfileSerializer(profile).data
+            },
+            status=status.HTTP_200_OK
+        )
 
     def delete(self, request, pk):
         profile = self.get_object(pk)
@@ -3178,17 +3208,22 @@ def check_project_admin_access(request, project, action):
 
 def check_project_attachment_upload_access(request, project):
     role = get_project_actor_role(request)
+
     if role in ["superadmin", "admin"]:
         return check_project_admin_access(
             request, project, "add attachments to"
         )
+
     if role == "manager" and project.manager_id == request.user.pk:
         return None
+
+    if has_profile_permission(request.user, "change_project"):
+        return None
+
     return Response(
         {"error": "You do not have permission to add attachments to this project."},
         status=status.HTTP_403_FORBIDDEN,
     )
-
 
 def check_project_attachment_delete_access(request, project, attachment):
     role = get_project_actor_role(request)
